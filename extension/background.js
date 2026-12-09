@@ -28,6 +28,18 @@ function isTransportError(errMsg) {
 
 const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
 const AUDIO_EXT_RE = /\.(mp3|m4a|aac|wav|ogg|oga|opus|weba|flac)$/i;
+const CONTENT_SCRIPT_FILES = [
+  "content/core.js",
+  "content/dom.js",
+  "content/inspector.js",
+  "content/actions.js",
+  "content/voice.js",
+  "content/solvers.js",
+  "content/dialogue.js",
+  "content/autopilot.js",
+  "content/lesson.js",
+  "content.js"
+];
 
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -344,10 +356,10 @@ async function ensureContentScriptInjected(tabId) {
     try {
       await chrome.scripting.executeScript({
         target: { tabId, frameIds: contentFrameIds },
-        files: ["content.js"]
+        files: CONTENT_SCRIPT_FILES
       });
     } catch (e) {
-      log("executeScript content.js error:", e && e.message);
+      log("executeScript content scripts error:", e && e.message);
     }
   }
   if (mainWorldFrameIds.length > 0) {

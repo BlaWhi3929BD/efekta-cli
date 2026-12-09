@@ -1,0 +1,1549 @@
+// Efekta Bridge - Content Module: Autonomous regular-lesson exercise solvers (guarded against Progress Tests)
+(function () {
+  if (window.__efekta_content_active_instance) return;
+  const E = window.__efekta;
+  if (!E) return;
+  const {
+    hasClassToken,
+    isCorrectClass,
+    isIncorrectClass,
+    isDisabledClass,
+    sleep,
+    isVisible,
+    cleanText,
+    probeFastStatus,
+    waitUntilUnlocked,
+    dismissOverlaysIfPresent,
+    simulateClick,
+    simulateDragAndDrop,
+    simulateType,
+    getAllDocs,
+    findInteractiveByText,
+    resolveElement,
+    isProgressTest,
+    inspectState,
+    getVisibleDrawerOptionNodes,
+    executePair,
+    executeSkipDrill
+  } = E;
+
+  function isCheckOrSubmitButton(st) {
+    if (!st || !st.nextButtonId || !Array.isArray(st.elements)) return false;
+    const btn = st.elements.find((e) => e.id === st.nextButtonId);
+    return !!(btn && /\b(check|submit|проверить)\b/i.test(btn.text || ""));
+  }
+
+  // Solver 1: Multiple Choice Smart Solver (Single & Multi-Select with Instant Incorrect Abort)
+  async function solveMultipleChoice(delayMs = 100) {
+    if (isProgressTest()) {
+      return {
+        success: false,
+        error: "Progress Test detected: trial-and-error solver ('solve choice') is strictly disabled on formal tests to protect your certificate score! Please analyze the question grammatically and use 'pick opt-X; next'."
+      };
+    }
+    await dismissOverlaysIfPresent();
+    const initialState = inspectState();
+    let candidateMeta = initialState.elements.filter((e) => e.type === "choice" && !e.disabled);
+    if (candidateMeta.length === 0) {
+      candidateMeta = initialState.elements.filter(
+        (e) => e.type === "button" && !e.disabled && e.text.length > 0 && e.type !== "next_btn"
+      );
+    }
+
+    if (candidateMeta.length === 0) {
+      return { success: false, message: "No clickable choice options found on page" };
+    }
+
+    // Deduplicate candidate options by text
+    const seenTexts = new Set();
+    const candidates = [];
+    for (const meta of candidateMeta) {
+      const clean = (meta.text || "").trim().toLowerCase();
+      if (clean && !seenTexts.has(clean)) {
+        seenTexts.add(clean);
+        candidates.push({ meta, domEl: resolveElement(meta.id), text: meta.text });
+      }
+    }
+
+    const isElMarkedCorrect = (el) =>
+      !!(el && (isCorrectClass(el) || (el.closest && el.closest(".correct, .is-correct"))));
+    const isElMarkedIncorrect = (el) =>
+      !!(
+        el &&
+        (isIncorrectClass(el) ||
+          (el.closest && el.closest(".incorrect, .is-incorrect")) ||
+          (el.querySelector && el.querySelector(".incorrect, .is-incorrect")))
+      );
+
+    const clicked = [];
+    for (const { meta, domEl, text } of candidates) {
+      await waitUntilUnlocked(1200);
+      const targetEl = domEl && domEl.isConnected ? domEl : findInteractiveByText(text);
+      if (!targetEl) continue;
+
+      // If already selected and marked correct, keep it
+      if (isElMarkedCorrect(targetEl)) {
+        continue;
+      }
+      // Skip if already marked incorrect
+      if (isElMarkedIncorrect(targetEl)) {
+        continue;
+      }
+
+      for (let clickTry = 0; clickTry < 2; clickTry++) {
+        await simulateClick(targetEl);
+        if (clickTry === 0) clicked.push(`${meta.id} ("${text}")`);
+
+        // Zero-mutation fast-poll: abort immediately if marked incorrect (within 30-50ms)!
+        let sawOutcome = false;
+        let wasIncorrect = false;
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < Math.max(delayMs, 240)) {
+          await sleep(30);
+          const fast = probeFastStatus();
+          if (fast.canAdvance) {
+            const checkSt = inspectState();
+            if (checkSt.canProceed && !isCheckOrSubmitButton(checkSt) && !checkSt.feedback.startsWith("incorrect")) {
+              return {
+                success: true,
+                message: `Unlocked progression with ${meta.id} ("${text}")`,
+                nextButtonId: checkSt.nextButtonId,
+                clicked
+              };
+            }
+          }
+
+          const elNow = targetEl.isConnected ? targetEl : findInteractiveByText(text) || targetEl;
+          if (isElMarkedIncorrect(elNow) || fast.hasIncorrectFeedback) {
+            sawOutcome = true;
+            wasIncorrect = true;
+            // In multi-select checkboxes, deselect the wrong option so it doesn't block progress
+            if (elNow && (elNow.classList.contains("is-selected") || elNow.getAttribute("aria-checked") === "true")) {
+              await simulateClick(elNow);
+              await sleep(40);
+            }
+            break;
+          }
+
+          if (isElMarkedCorrect(elNow)) {
+            sawOutcome = true;
+            break;
+          }
+
+          if (fast.hasCheckBtn) {
+            sawOutcome = true;
+            break;
+          }
+        }
+
+        if (wasIncorrect) {
+          // Wait for Catalyst's .incorrect shake animation lock to clear before clicking the next option!
+          await sleep(240);
+          await waitUntilUnlocked(1200);
+          break;
+        }
+        if (sawOutcome) {
+          break;
+        }
+        // If click produced neither .correct nor .incorrect nor Check button (swallowed during cooldown), wait and retry once
+        await sleep(200);
+        await waitUntilUnlocked(1200);
+      }
+
+      // Check if a Check/Submit button appeared and needs clicking
+      const fastAfter = probeFastStatus();
+      if (fastAfter.checkBtnEl) {
+        await simulateClick(fastAfter.checkBtnEl);
+        await sleep(100);
+        const fastPost = probeFastStatus();
+        const elAfter = targetEl.isConnected ? targetEl : findInteractiveByText(text) || targetEl;
+        const markedInc = isElMarkedIncorrect(elAfter);
+        if (fastPost.canAdvance && !markedInc) {
+          const afterCheck = inspectState();
+          if (
+            afterCheck.canProceed &&
+            !isCheckOrSubmitButton(afterCheck) &&
+            !afterCheck.feedback.startsWith("incorrect")
+          ) {
+            return {
+              success: true,
+              message: `Unlocked progression with ${meta.id} ("${text}")`,
+              nextButtonId: afterCheck.nextButtonId,
+              clicked
+            };
+          }
+        }
+        if (markedInc) {
+          await sleep(220);
+          await waitUntilUnlocked(1200);
+        }
+      }
+    }
+
+    // Final sweep for single-choice: if only 1 enabled non-incorrect choice remains, click it after cooldown
+    let finalState = inspectState();
+    if (!finalState.canProceed) {
+      const remChoices = finalState.elements.filter(
+        (e) => e.type === "choice" && !e.disabled && !isIncorrectClass(e.className || "")
+      );
+      if (remChoices.length === 1) {
+        await sleep(220);
+        const remEl = resolveElement(remChoices[0].id);
+        if (remEl) {
+          await simulateClick(remEl);
+          clicked.push(`${remChoices[0].id} ("${remChoices[0].text}")`);
+          await sleep(200);
+          finalState = inspectState();
+        }
+      }
+    }
+    if (finalState.canProceed && !isCheckOrSubmitButton(finalState) && !finalState.feedback.startsWith("incorrect")) {
+      return { success: true, message: "Completed options and unlocked progression", nextButtonId: finalState.nextButtonId, clicked };
+    }
+
+    // Phase 2: Autonomous Multi-Select Solver (for checkboxes needing 2-4 simultaneous selections)
+    const isMultiChoice = candidates.some((c) => {
+      const el = c.domEl || resolveElement(c.meta.id);
+      return el && (el.getAttribute("role") === "checkbox" || el.querySelector("input[type=checkbox]"));
+    });
+    if (isMultiChoice) {
+      // 1. Deselect any currently selected options
+      for (const { meta, domEl, text } of candidates) {
+        const el = domEl || resolveElement(meta.id) || findInteractiveByText(text);
+        if (el && (el.classList.contains("is-selected") || el.getAttribute("aria-checked") === "true")) {
+          await simulateClick(el);
+          await sleep(50);
+        }
+      }
+
+      function getCombos(n, k) {
+        const result = [];
+        function backtrack(start, combo) {
+          if (combo.length === k) {
+            result.push([...combo]);
+            return;
+          }
+          for (let i = start; i < n; i++) {
+            combo.push(i);
+            backtrack(i + 1, combo);
+            combo.pop();
+          }
+        }
+        backtrack(0, []);
+        return result;
+      }
+
+      const candEls = candidates.map((c) => c.domEl || resolveElement(c.meta.id) || findInteractiveByText(c.text));
+      for (const k of [2, 3, 4]) {
+        if (k > candEls.length) break;
+        const combos = getCombos(candEls.length, k);
+        for (const combo of combos) {
+          for (const idx of combo) {
+            if (candEls[idx]) await simulateClick(candEls[idx]);
+            await sleep(40);
+          }
+          const stAfter = inspectState();
+          if (stAfter.canProceed && !isCheckOrSubmitButton(stAfter) && !stAfter.feedback.startsWith("incorrect")) {
+            return {
+              success: true,
+              message: `Unlocked multi-select progression with combo [${combo.map(i => candidates[i].text).join(", ")}]`,
+              nextButtonId: stAfter.nextButtonId,
+              clicked
+            };
+          }
+          const chk = stAfter.elements.find((e) => e.type === "next_btn" && !e.disabled && /\b(check|submit|проверить)\b/i.test(e.text));
+          if (chk) {
+            const chkEl = resolveElement(chk.id);
+            if (chkEl) {
+              await simulateClick(chkEl);
+              await sleep(80);
+              const postChk = inspectState();
+              if (postChk.canProceed && !isCheckOrSubmitButton(postChk) && !postChk.feedback.startsWith("incorrect")) {
+                return {
+                  success: true,
+                  message: `Unlocked multi-select progression with combo [${combo.map(i => candidates[i].text).join(", ")}]`,
+                  nextButtonId: postChk.nextButtonId,
+                  clicked
+                };
+              }
+            }
+          }
+          for (const idx of combo) {
+            if (candEls[idx]) await simulateClick(candEls[idx]);
+            await sleep(40);
+          }
+        }
+      }
+    }
+
+    const postState = inspectState();
+    const solved = postState.canProceed && !isCheckOrSubmitButton(postState) && !postState.feedback.startsWith("incorrect");
+    return {
+      success: solved,
+      message: solved
+        ? "Completed options and unlocked progression"
+        : "Tested choice options; inspect state for multi-select",
+      clicked
+    };
+  }
+
+  // Skip all phrases of a pronunciation drill in 1 shot (disabled on Progress Tests)
+
+  async function solveSentenceHeuristic() {
+    const state = inspectState();
+    const items = state.elements.filter((e) => e.type === "draggable" && e.text.length > 0);
+    const slots = state.elements.filter((e) => e.type === "drop_target");
+
+    if (items.length === 0) {
+      return { success: false, message: "No draggable word tokens found" };
+    }
+
+    const nonICapitalized = items.filter(
+      (it) => it.text !== "I" && !it.text.startsWith("I'") && /^[A-ZА-ЯЁ]/.test(it.text)
+    );
+    const iWords = items.filter((it) => it.text === "I" || it.text.startsWith("I'"));
+    const firstCandidates = nonICapitalized.length > 0 ? nonICapitalized : iWords;
+    const lastCandidates = items.filter((it) => /[.?!…]+["'”’)]*$/.test(it.text));
+
+    const firstWord = firstCandidates[0] || null;
+    const lastWord = lastCandidates[0] || null;
+    const middleWords = items.filter(
+      (it) =>
+        (!firstWord || it.id !== firstWord.id) &&
+        (!lastWord || it.id !== lastWord.id)
+    );
+
+    return {
+      success: true,
+      message: "Analyzed sentence tokens with capitalization and punctuation heuristics",
+      analysis: {
+        prompt: state.prompt,
+        contextText: state.contextText,
+        totalWords: items.length,
+        totalSlots: slots.length,
+        firstWord: firstWord ? { id: firstWord.id, text: firstWord.text } : null,
+        lastWord: lastWord ? { id: lastWord.id, text: lastWord.text } : null,
+        middleWords: middleWords.map((w) => ({ id: w.id, text: w.text })),
+        allWords: items.map((w) => ({ id: w.id, text: w.text })),
+        slots: slots.map((s) => ({ id: s.id, text: s.text }))
+      }
+    };
+  }
+
+  // Solver 3: Smart Speaking Solver
+  // - On pronunciation / speaking practice drills (ef-speaking-practice-task): speaks all phrases with native/TTS audio!
+  // - On AI Avatar dialogues: speaks chosen multiple-choice response option cleanly with TTS audio.
+
+  async function solveSelectionGaps() {
+    if (isProgressTest()) {
+      return {
+        success: false,
+        error: "Progress Test detected: trial-and-error solver ('solve gaps') is strictly disabled on formal assessments."
+      };
+    }
+    await dismissOverlaysIfPresent();
+    const docs = getAllDocs();
+    const triedByGap = new WeakMap();
+    const filled = [];
+
+    const getGapButtons = () => {
+      const list = [];
+      for (const doc of docs) {
+        list.push(
+          ...Array.from(doc.querySelectorAll("button.selection-gap-button")).filter((b) => {
+            if (!isVisible(b)) return false;
+            return !isCorrectClass(b);
+          })
+        );
+      }
+      return list;
+    };
+
+    for (let guard = 0; guard < 24; guard++) {
+      const st = inspectState();
+      if (st.canProceed && !isCheckOrSubmitButton(st)) break;
+
+      const gaps = getGapButtons();
+      if (gaps.length === 0) break;
+
+      const gapBtn = gaps[0];
+      if (!triedByGap.has(gapBtn)) triedByGap.set(gapBtn, new Set());
+      const triedSet = triedByGap.get(gapBtn);
+
+      // Open drawer for gapBtn if not currently open for it
+      let opts = getVisibleDrawerOptionNodes(docs);
+      if (opts.length === 0 || E.state.lastOpenedGapEl !== gapBtn) {
+        const prevNodes = new Set(opts);
+        await simulateClick(gapBtn);
+        E.state.lastOpenedGapEl = gapBtn;
+        const wStart = Date.now();
+        while (Date.now() - wStart < 550) {
+          await sleep(35);
+          opts = getVisibleDrawerOptionNodes(docs);
+          if (opts.length > 0 && (prevNodes.size === 0 || opts.some((o) => !prevNodes.has(o)) || Date.now() - wStart >= 200)) {
+            break;
+          }
+        }
+        if (opts.length === 0) {
+          await simulateClick(gapBtn);
+          E.state.lastOpenedGapEl = gapBtn;
+          const rStart = Date.now();
+          while (Date.now() - rStart < 450) {
+            await sleep(35);
+            opts = getVisibleDrawerOptionNodes(docs);
+            if (opts.length > 0) break;
+          }
+        }
+      }
+
+      const candidates = opts.filter((o) => {
+        if (isDisabledClass(o) || isIncorrectClass(o)) return false;
+        const t = cleanText(o).toLowerCase();
+        return t && !triedSet.has(t);
+      });
+      const pool =
+        candidates.length > 0
+          ? candidates
+          : opts.filter((o) => !isDisabledClass(o));
+
+      if (pool.length === 0) break;
+
+      let gapSolved = false;
+      for (const opt of pool) {
+        const wordText = cleanText(opt);
+        triedSet.add(wordText.toLowerCase());
+        await simulateClick(opt);
+
+        const cStart = Date.now();
+        let wasWrong = false;
+        while (Date.now() - cStart < 420) {
+          await sleep(35);
+          if (!gapBtn.isConnected || !isVisible(gapBtn)) {
+            gapSolved = true;
+            break;
+          }
+          if (isIncorrectClass(gapBtn) || isIncorrectClass(opt)) {
+            wasWrong = true;
+            break;
+          }
+          if (isCorrectClass(gapBtn) || isCorrectClass(opt)) {
+            gapSolved = true;
+            break;
+          }
+        }
+
+        if (gapSolved) {
+          filled.push(wordText);
+          E.state.lastOpenedGapEl = null;
+          await sleep(100);
+          break;
+        }
+        if (wasWrong) {
+          await sleep(220);
+          await waitUntilUnlocked(1000);
+          // Re-open gapBtn drawer if it closed after wrong click
+          if (getVisibleDrawerOptionNodes(docs).length === 0 && gapBtn.isConnected && isVisible(gapBtn)) {
+            await simulateClick(gapBtn);
+            E.state.lastOpenedGapEl = gapBtn;
+            await sleep(140);
+          }
+        }
+      }
+    }
+
+    const endSt = inspectState();
+    return {
+      success: endSt.canProceed || getGapButtons().length === 0,
+      message: `Solved selection gaps (${filled.length} filled: ${filled.join(", ")})`,
+      filled
+    };
+  }
+
+  // Solver 5: Autonomous Categorize-Columns Solver (trials category slots per item, skipping distractor items)
+  async function solveCategorizeColumns() {
+    if (isProgressTest()) {
+      return {
+        success: false,
+        error: "Progress Test detected: trial-and-error solver ('solve sort') is strictly disabled on formal assessments."
+      };
+    }
+    await dismissOverlaysIfPresent();
+    const sorted = [];
+    const triedByItem = new Map();
+    const exhaustedItems = new Set();
+
+    for (let guard = 0; guard < 36; guard++) {
+      await waitUntilUnlocked(2400);
+      const st = inspectState();
+      if (st.canProceed && !isCheckOrSubmitButton(st)) break;
+
+      const allDragEls = st.elements.filter((e) => e.type === "draggable");
+      const dragEls = allDragEls.filter((e) => !e.disabled);
+      const slotEls = st.elements.filter((e) => e.type === "drop_target" && !e.disabled);
+      if (dragEls.length === 0 || slotEls.length === 0) {
+        if (allDragEls.some((e) => e.disabled)) {
+          await sleep(250);
+          continue;
+        }
+        break;
+      }
+
+      const itemMeta = dragEls.find((e) => !exhaustedItems.has(e.text || e.id)) || null;
+      if (!itemMeta) break;
+      const itemEl = resolveElement(itemMeta.id);
+      if (!itemEl) break;
+
+      const itemKey = itemMeta.text || itemMeta.id;
+      if (!triedByItem.has(itemKey)) triedByItem.set(itemKey, new Set());
+      const triedSlots = triedByItem.get(itemKey);
+
+      const candidateSlots = slotEls.filter((s) => !triedSlots.has(s.text || s.id));
+      if (candidateSlots.length === 0) {
+        exhaustedItems.add(itemKey);
+        continue;
+      }
+
+      let committed = false;
+      for (const slotMeta of candidateSlots) {
+        triedSlots.add(slotMeta.text || slotMeta.id);
+        const slotEl = resolveElement(slotMeta.id);
+        if (!slotEl || !itemEl.isConnected) break;
+
+        await simulateClick(itemEl);
+        await sleep(85);
+        await simulateClick(slotEl);
+
+        const cStart = Date.now();
+        let wasWrong = false;
+        while (Date.now() - cStart < 600) {
+          await sleep(40);
+          if (!itemEl.isConnected || !isVisible(itemEl)) {
+            committed = true;
+            break;
+          }
+          if (isIncorrectClass(itemEl) || isIncorrectClass(slotEl) || isDisabledClass(itemEl)) {
+            wasWrong = true;
+            break;
+          }
+          if (isCorrectClass(itemEl)) {
+            committed = true;
+            break;
+          }
+        }
+
+        if (committed) {
+          sorted.push(`${itemMeta.text} -> ${slotMeta.text}`);
+          await sleep(90);
+          break;
+        }
+        if (wasWrong) {
+          await sleep(260);
+          await waitUntilUnlocked(2400);
+        }
+      }
+      if (!committed && triedSlots.size >= slotEls.length) {
+        exhaustedItems.add(itemKey);
+      }
+    }
+
+    const endSt = inspectState();
+    return {
+      success: endSt.canProceed || endSt.elements.filter((e) => e.type === "draggable" && !e.disabled).length === 0,
+      message: `Auto-sorted ${sorted.length} items: ${sorted.join(" | ")}`,
+      sorted
+    };
+  }
+
+  // Solver 6: Autonomous Matching-Pairs Solver (handles both slot:item and tap-to-match item:item cards)
+  async function solveMatchingPairs() {
+    if (isProgressTest()) {
+      return {
+        success: false,
+        error: "Progress Test detected: trial-and-error solver ('solve pair') is strictly disabled on formal assessments."
+      };
+    }
+    await dismissOverlaysIfPresent();
+    const matched = [];
+    const triedPairs = new Set();
+
+    // Only .correct or detached/hidden means matched; .disabled alone is a temporary wrong-pair cooldown!
+    const isCardDone = (el) => {
+      if (!el || !el.isConnected || !isVisible(el)) return true;
+      return isCorrectClass(el) || (el.parentElement && isCorrectClass(el.parentElement));
+    };
+    const isCardCoolingDown = (el) => {
+      if (!el || !el.isConnected || !isVisible(el)) return false;
+      if (isCorrectClass(el)) return false;
+      return isDisabledClass(el) || isIncorrectClass(el) || !!el.disabled;
+    };
+
+    let usedHeuristic = false;
+
+    for (let guard = 0; guard < 36; guard++) {
+      await waitUntilUnlocked(2400);
+      const st = inspectState();
+      if (st.canProceed && !isCheckOrSubmitButton(st)) break;
+
+      const allSlots = st.elements.filter((e) => e.type === "drop_target");
+      const allDrags = st.elements.filter((e) => e.type === "draggable");
+      const slotEls = allSlots.filter((e) => !e.disabled);
+      const dragEls = allDrags.filter((e) => !e.disabled);
+
+      // If cards are still in wrong-attempt cooldown, wait rather than exiting early
+      if (
+        (allSlots.length > 0 && (slotEls.length === 0 || dragEls.length === 0)) ||
+        (allSlots.length === 0 && allDrags.length >= 2 && dragEls.length < 2)
+      ) {
+        await sleep(300);
+        continue;
+      }
+
+      // Case A: Left slots + right items
+      if (slotEls.length > 0 && dragEls.length > 0) {
+        const activeSlots = slotEls.filter((s) => {
+          const dom = resolveElement(s.id);
+          return !isCardDone(dom) && !isCardCoolingDown(dom);
+        });
+        const activeItems = dragEls.filter((i) => {
+          const dom = resolveElement(i.id);
+          return !isCardDone(dom) && !isCardCoolingDown(dom);
+        });
+        if (activeSlots.length === 0 || activeItems.length === 0) {
+          const anyPending = allSlots.some((s) => !isCardDone(resolveElement(s.id)));
+          if (anyPending) {
+            await sleep(300);
+            continue;
+          }
+          break;
+        }
+
+        const leftMeta =
+          activeSlots.find((s) => activeItems.some((r) => !triedPairs.has(`${s.text}||${r.text}`))) ||
+          activeSlots[0];
+        const leftEl = resolveElement(leftMeta.id);
+        if (!leftEl) break;
+
+        const candidates = activeItems.filter((r) => !triedPairs.has(`${leftMeta.text}||${r.text}`));
+        const pool = candidates.length > 0 ? candidates : activeItems;
+
+        for (const rightMeta of pool) {
+          triedPairs.add(`${leftMeta.text}||${rightMeta.text}`);
+          const rightEl = resolveElement(rightMeta.id);
+          if (!rightEl || isCardDone(leftEl) || isCardCoolingDown(leftEl)) break;
+
+          await simulateClick(leftEl);
+          await sleep(85);
+          await simulateClick(rightEl);
+
+          let paired = false;
+          let wasWrong = false;
+          const wStart = Date.now();
+          while (Date.now() - wStart < 560) {
+            await sleep(40);
+            if (isCardDone(leftEl) || isCardDone(rightEl)) {
+              paired = true;
+              break;
+            }
+            if (isCardCoolingDown(leftEl) || isCardCoolingDown(rightEl)) {
+              wasWrong = true;
+              break;
+            }
+          }
+          if (paired) {
+            matched.push(`${leftMeta.text} -> ${rightMeta.text}`);
+            await sleep(90);
+            break;
+          }
+          if (wasWrong) {
+            await sleep(260);
+            await waitUntilUnlocked(2400);
+          }
+        }
+        continue;
+      }
+
+      // Case B: Tap-to-match cards (no slots, all cards are draggables)
+      const activeCards = dragEls.filter((c) => {
+        const dom = resolveElement(c.id);
+        return !isCardDone(dom) && !isCardCoolingDown(dom);
+      });
+      if (activeCards.length < 2) {
+        const anyPending = allDrags.filter((c) => !isCardDone(resolveElement(c.id))).length >= 2;
+        if (anyPending) {
+          await sleep(300);
+          continue;
+        }
+        break;
+      }
+
+      const sug = E.suggestImageWordPairs(activeCards);
+      if (sug && sug.pairs.length > 0 && !usedHeuristic) {
+        usedHeuristic = true;
+        const spec = sug.pairs.map((p) => `${p.img}:${p.word}`).join(", ");
+        await executePair(spec);
+        continue;
+      }
+
+      const firstMeta = activeCards[0];
+      const firstEl = resolveElement(firstMeta.id);
+      if (!firstEl) break;
+      const others = activeCards.slice(1).filter((c) => !triedPairs.has(`${firstMeta.text}||${c.text}`));
+      const pool = others.length > 0 ? others : activeCards.slice(1);
+
+      for (const secondMeta of pool) {
+        triedPairs.add(`${firstMeta.text}||${secondMeta.text}`);
+        triedPairs.add(`${secondMeta.text}||${firstMeta.text}`);
+        const secondEl = resolveElement(secondMeta.id);
+        if (!secondEl || isCardDone(firstEl) || isCardCoolingDown(firstEl)) break;
+
+        await simulateClick(firstEl);
+        await sleep(85);
+        await simulateClick(secondEl);
+
+        let paired = false;
+        let wasWrong = false;
+        const wStart = Date.now();
+        while (Date.now() - wStart < 560) {
+          await sleep(40);
+          if (isCardDone(firstEl) || isCardDone(secondEl)) {
+            paired = true;
+            break;
+          }
+          if (isCardCoolingDown(firstEl) || isCardCoolingDown(secondEl)) {
+            wasWrong = true;
+            break;
+          }
+        }
+        if (paired) {
+          matched.push(`${firstMeta.text} -> ${secondMeta.text}`);
+          await sleep(90);
+          break;
+        }
+        if (wasWrong) {
+          await sleep(260);
+          await waitUntilUnlocked(2400);
+        }
+      }
+    }
+
+    const endSt = inspectState();
+    return {
+      success: endSt.canProceed,
+      message: `Auto-matched ${matched.length} pairs: ${matched.join(" | ")}`,
+      matched
+    };
+  }
+
+  // Solver 7: Autonomous Order-Dialogue Solver (ef-sequencing-task)
+  // Uses Catalyst's per-slot locking after clicking Check: any item in its true slot loses .is-unassessed and locks!
+  async function solveOrderDialogue() {
+    if (isProgressTest()) {
+      return {
+        success: false,
+        error: "Progress Test detected: trial-and-error solver ('solve order') is strictly disabled on formal assessments."
+      };
+    }
+    await dismissOverlaysIfPresent();
+    const docs = getAllDocs();
+    const triedByPos = new Map();
+
+    const getSortItems = () => {
+      const list = [];
+      for (const doc of docs) {
+        const items = Array.from(doc.querySelectorAll("ef-sequencing-sort-column-item")).filter(isVisible);
+        if (items.length > 0) {
+          list.push(...items);
+        } else {
+          list.push(...Array.from(doc.querySelectorAll("ef-sequencing-task .cdk-drag, .cdk-drag")).filter(isVisible));
+        }
+      }
+      return list;
+    };
+
+    const isItemUnlocked = (el) => {
+      if (!el) return false;
+      if (isCorrectClass(el) || el.querySelector(".is-correct, .correct")) {
+        return false;
+      }
+      if (hasClassToken(el, "is-unassessed") || el.querySelector(".is-unassessed")) {
+        return true;
+      }
+      // If no items have .is-unassessed yet, treat as unlocked until Check locks them
+      const all = getSortItems();
+      const anyUnassessed = all.some(
+        (x) => hasClassToken(x, "is-unassessed") || x.querySelector(".is-unassessed")
+      );
+      return !anyUnassessed;
+    };
+
+    const findCheckBtn = () => {
+      for (const doc of docs) {
+        const btn = Array.from(
+          doc.querySelectorAll("button.check-task-button, button.next-task-button")
+        ).find((b) => isVisible(b) && /\b(check|submit|проверить)\b/i.test(cleanText(b)));
+        if (btn) return btn;
+      }
+      return null;
+    };
+
+    if (!findCheckBtn()) {
+      return {
+        success: false,
+        message: "No Check button found for order_dialogue; requires manual ordering"
+      };
+    }
+
+    const clickCheckBtn = async () => {
+      const btn = findCheckBtn();
+      if (btn && !btn.disabled) {
+        await simulateClick(btn);
+        await sleep(260);
+        await waitUntilUnlocked(1200);
+        return true;
+      }
+      return false;
+    };
+
+    // Ensure data-efekta-id attributes are assigned before any cdkSort drag
+    inspectState();
+
+    // Initial check: if Check is disabled before any drag, swap the last two items to enable Check
+    let checkedInit = await clickCheckBtn();
+    if (!checkedInit) {
+      inspectState();
+      const initItems = getSortItems();
+      if (initItems.length >= 2 && !(inspectState().canProceed && !isCheckOrSubmitButton(inspectState()))) {
+        await simulateDragAndDrop(initItems[initItems.length - 1], initItems[initItems.length - 2]);
+        await sleep(160);
+        await clickCheckBtn();
+      }
+    }
+
+    let moves = 0;
+    for (let round = 0; round < 28; round++) {
+      await waitUntilUnlocked(1200);
+      const st = inspectState();
+      if (st.canProceed && !isCheckOrSubmitButton(st)) {
+        return {
+          success: true,
+          message: `Auto-ordered dialogue sequence in ${moves} move(s)`,
+          moves
+        };
+      }
+
+      const items = getSortItems();
+      if (items.length < 2) break;
+
+      const firstUnlockedIdx = items.findIndex(isItemUnlocked);
+      if (firstUnlockedIdx === -1 || firstUnlockedIdx >= items.length - 1) {
+        await clickCheckBtn();
+        break;
+      }
+
+      if (!triedByPos.has(firstUnlockedIdx)) triedByPos.set(firstUnlockedIdx, new Set());
+      const triedAtPos = triedByPos.get(firstUnlockedIdx);
+      const curTopText = cleanText(items[firstUnlockedIdx]).toLowerCase();
+      if (curTopText) triedAtPos.add(curTopText);
+
+      // Pick the first candidate below firstUnlockedIdx that hasn't been tried at firstUnlockedIdx yet
+      let candIdx = -1;
+      for (let k = firstUnlockedIdx + 1; k < items.length; k++) {
+        if (isItemUnlocked(items[k]) && !triedAtPos.has(cleanText(items[k]).toLowerCase())) {
+          candIdx = k;
+          break;
+        }
+      }
+      if (candIdx === -1) {
+        for (let k = firstUnlockedIdx + 1; k < items.length; k++) {
+          if (!triedAtPos.has(cleanText(items[k]).toLowerCase())) {
+            candIdx = k;
+            break;
+          }
+        }
+      }
+      if (candIdx === -1) {
+        for (let k = firstUnlockedIdx + 1; k < items.length; k++) {
+          if (isItemUnlocked(items[k])) {
+            candIdx = k;
+            break;
+          }
+        }
+      }
+      if (candIdx === -1) break;
+
+      const candText = cleanText(items[candIdx]).toLowerCase();
+      if (candText) triedAtPos.add(candText);
+
+      // Perform an exact transposition (swap) ONLY when an intermediate item between firstUnlockedIdx and candIdx is locked;
+      // otherwise a single upward drag from candIdx to firstUnlockedIdx never disturbs locked items below candIdx!
+      let hasIntermediateLocked = false;
+      for (let m = firstUnlockedIdx + 1; m < candIdx; m++) {
+        if (!isItemUnlocked(items[m])) {
+          hasIntermediateLocked = true;
+          break;
+        }
+      }
+
+      inspectState();
+      const curItems1 = getSortItems();
+      if (!curItems1[candIdx] || !curItems1[firstUnlockedIdx]) break;
+      await simulateDragAndDrop(curItems1[candIdx], curItems1[firstUnlockedIdx]);
+      moves++;
+      await sleep(120);
+      if (hasIntermediateLocked && candIdx > firstUnlockedIdx + 1) {
+        inspectState();
+        const curItems2 = getSortItems();
+        if (curItems2[firstUnlockedIdx + 1] && curItems2[candIdx]) {
+          await simulateDragAndDrop(curItems2[firstUnlockedIdx + 1], curItems2[candIdx]);
+          moves++;
+          await sleep(120);
+        }
+      }
+      await clickCheckBtn();
+    }
+
+    const endSt = inspectState();
+    const solved = endSt.canProceed && !isCheckOrSubmitButton(endSt);
+    return {
+      success: solved,
+      message: solved
+        ? `Auto-ordered dialogue sequence in ${moves} move(s)`
+        : `Attempted ${moves} ordering move(s); inspect agentHint.items ([✓] marks locked positions)`,
+      moves
+    };
+  }
+
+  // Solver 8: Autonomous Fill-in-the-Blanks Table Solver (for ef-writing-gap-task with button.typing-status)
+  // Derives word-family forms (Verb <-> Noun) + matches words from autoReadNotes and commits via button.typing-status.
+  async function solveFillInTheBlanks(notes = []) {
+    if (isProgressTest()) {
+      return {
+        success: false,
+        error: "Progress Test detected: trial-and-error solver is strictly disabled on formal assessments."
+      };
+    }
+    const docs = getAllDocs();
+    const hasTypingStatusTable = docs.some((d) =>
+      d.querySelector("ef-writing-gap-task, ef-gapfill-item, table input")
+    );
+    if (!hasTypingStatusTable) {
+      return { success: false, message: "Free-text blanks require contextual answer" };
+    }
+
+    const noteWords = [];
+    for (const line of notes || []) {
+      for (const tok of String(line).split(/[^a-zA-Z'-]+/)) {
+        const w = tok.trim().toLowerCase();
+        if (w.length >= 3 && !noteWords.includes(w)) noteWords.push(w);
+      }
+    }
+
+    const IRREGULAR_WORD_FAMILIES = [
+      ["choose", "choice"], ["succeed", "success"], ["fail", "failure"], ["grow", "growth"],
+      ["lose", "loss"], ["respond", "response"], ["complain", "complaint"], ["explain", "explanation"],
+      ["maintain", "maintenance"], ["receive", "receipt"], ["believe", "belief"], ["advise", "advice"],
+      ["analyze", "analysis"], ["analyse", "analysis"], ["solve", "solution"], ["describe", "description"],
+      ["produce", "production"], ["reduce", "reduction"], ["introduce", "introduction"],
+      ["apply", "application"], ["decide", "decision"], ["depend", "dependence"], ["differ", "difference"],
+      ["prefer", "preference"], ["perform", "performance"], ["attend", "attendance"], ["appear", "appearance"],
+      ["assist", "assistance"], ["accept", "acceptance"], ["exist", "existence"], ["insist", "insistence"],
+      ["persist", "persistence"], ["refer", "reference"], ["occur", "occurrence"], ["deliver", "delivery"],
+      ["discover", "discovery"], ["recover", "recovery"], ["injure", "injury"], ["vary", "variety"],
+      ["satisfy", "satisfaction"], ["qualify", "qualification"], ["identify", "identification"],
+      ["modify", "modification"], ["notify", "notification"], ["specify", "specification"],
+      ["clarify", "clarification"], ["simplify", "simplification"], ["verify", "verification"],
+      ["justify", "justification"], ["compete", "competition"], ["repeat", "repetition"],
+      ["recognize", "recognition"], ["define", "definition"], ["permit", "permission"], ["admit", "admission"],
+      ["submit", "submission"], ["commit", "commitment"], ["argue", "argument"], ["judge", "judgment"],
+      ["know", "knowledge"], ["think", "thought"], ["speak", "speech"], ["fly", "flight"],
+      ["see", "sight"], ["prove", "proof"], ["sell", "sale"], ["live", "life"], ["die", "death"],
+      ["marry", "marriage"], ["store", "storage"], ["use", "usage"], ["sign", "signature"],
+      ["depart", "departure"], ["expose", "exposure"], ["please", "pleasure"], ["close", "closure"],
+      ["apologize", "apology"], ["criticize", "criticism"], ["emphasize", "emphasis"],
+      ["expand", "expansion"], ["extend", "extension"], ["comprehend", "comprehension"],
+      ["divide", "division"], ["provide", "provision"], ["revise", "revision"], ["supervise", "supervision"],
+      ["persuade", "persuasion"], ["include", "inclusion"], ["exclude", "exclusion"], ["conclude", "conclusion"]
+    ];
+    const irregularMap = new Map();
+    for (const [a, b] of IRREGULAR_WORD_FAMILIES) {
+      if (!irregularMap.has(a)) irregularMap.set(a, []);
+      if (!irregularMap.has(b)) irregularMap.set(b, []);
+      irregularMap.get(a).push(b);
+      irregularMap.get(b).push(a);
+    }
+
+    const buildWordFamilyCandidates = (baseWord) => {
+      const w = String(baseWord || "").trim().toLowerCase();
+      if (!w || w.length < 3) return [];
+      const cands = [];
+      const push = (x) => {
+        if (x && x.length >= 3 && !cands.includes(x) && cands.length < 14) cands.push(x);
+      };
+
+      // Prioritize any word from autoReadNotes that shares a 4-letter stem with w
+      const stem = w.slice(0, Math.min(4, w.length));
+      for (const nw of noteWords) {
+        if (nw !== w && nw.startsWith(stem)) push(nw);
+      }
+      if (noteWords.includes(w)) push(w);
+
+      // Exact irregular / common B1-C1 verb<->noun pairs
+      if (irregularMap.has(w)) {
+        for (const form of irregularMap.get(w)) push(form);
+      }
+
+      // Noun -> Verb derivations (including plural -ations / -ments / -als / -ances / -ences)
+      if (w.endsWith("ification")) {
+        push(w.slice(0, -7) + "y"); // clarification -> clarify, modification -> modify
+      }
+      if (w.endsWith("ations")) {
+        push(w.slice(0, -4) + "e"); // congratulations -> congratulate, negotiations -> negotiate
+        push(w.slice(0, -6)); // expectations -> expect
+        push(w.slice(0, -6) + "e"); // preparations -> prepare
+      }
+      if (w.endsWith("ation")) {
+        push(w.slice(0, -3) + "e"); // evaluation -> evaluate, integration -> integrate, communication -> communicate
+        push(w.slice(0, -5)); // resignation -> resign, information -> inform
+        push(w.slice(0, -5) + "e"); // preparation -> prepare, organization -> organize
+      }
+      if (w.endsWith("ition")) {
+        push(w.slice(0, -5) + "e");
+        push(w.slice(0, -4));
+      }
+      if (w.endsWith("sion")) {
+        push(w.slice(0, -4) + "de"); // conclusion -> conclude, decision -> decide
+        push(w.slice(0, -4) + "d");
+        push(w.slice(0, -3) + "s"); // discussion -> discuss
+      }
+      if (w.endsWith("tion")) {
+        push(w.slice(0, -3)); // protection -> protect, connection -> connect
+        push(w.slice(0, -3) + "e"); // creation -> create
+      }
+      if (w.endsWith("ance") || w.endsWith("ence")) {
+        push(w.slice(0, -4)); // performance -> perform, attendance -> attend, dependence -> depend
+        push(w.slice(0, -4) + "e");
+      }
+      if (w.endsWith("al")) {
+        push(w.slice(0, -2) + "e"); // proposal -> propose, approval -> approve
+        push(w.slice(0, -2));
+      }
+      if (w.endsWith("ments")) {
+        push(w.slice(0, -5));
+      }
+      if (w.endsWith("ment")) {
+        push(w.slice(0, -4)); // replacement -> replace, agreement -> agree
+      }
+      if (w.endsWith("ure")) {
+        push(w.slice(0, -3)); // failure -> fail, departure -> depart
+        push(w.slice(0, -3) + "e");
+      }
+      // Zero-derivation (start -> start, budget -> budget, promise -> promise, regret -> regret, doubt -> doubt, pressure -> pressure)
+      push(w);
+      // Verb -> Noun derivations
+      if (w.endsWith("ify")) {
+        push(w.slice(0, -1) + "ication"); // clarify -> clarification
+      } else if (w.endsWith("y") && !/[aeiou]y$/.test(w)) {
+        push(w.slice(0, -1) + "ication");
+        push(w.slice(0, -1) + "ial");
+        push(w.slice(0, -1) + "iance");
+      } else if (w.endsWith("e")) {
+        push(w.slice(0, -1) + "al"); // propose -> proposal
+        push(w.slice(0, -1) + "ation"); // evaluate -> evaluation, integrate -> integration
+        push(w.slice(0, -1) + "ations"); // congratulate -> congratulations
+        push(w + "ment"); // replace -> replacement, agree -> agreement
+        if (w.endsWith("de")) push(w.slice(0, -2) + "sion"); // conclude -> conclusion
+        if (w.endsWith("te")) push(w.slice(0, -1) + "ion"); // create -> creation
+      } else {
+        push(w + "ation"); // resign -> resignation
+        push(w + "ion"); // discuss -> discussion, protect -> protection
+        push(w + "ment"); // develop -> development
+        push(w + "ance"); // perform -> performance
+        push(w + "ence"); // depend -> dependence
+        push(w + "al");
+      }
+      return cands;
+    };
+
+    const filled = [];
+    for (let guard = 0; guard < 12; guard++) {
+      const st = inspectState();
+      if (st.canProceed && !isCheckOrSubmitButton(st)) break;
+
+      let activeInput = null;
+      for (const doc of docs) {
+        activeInput = Array.from(
+          doc.querySelectorAll("ef-gapfill-item input, tr input, input:not([type='hidden'])")
+        ).find(isVisible);
+        if (activeInput) break;
+      }
+      if (!activeInput) break;
+
+      const row = activeInput.closest && activeInput.closest("tr");
+      let siblingWord = "";
+      if (row) {
+        const inputCell = activeInput.closest && activeInput.closest("td, th");
+        const cells = Array.from(row.querySelectorAll("td, th"));
+        const inputCellIdx = inputCell ? cells.indexOf(inputCell) : -1;
+        // In 2-column (Verb | Noun) or 4-column (Verb | Noun | Verb | Noun) tables, cell i pairs with cell (i ^ 1)!
+        if (inputCellIdx !== -1 && cells[inputCellIdx ^ 1]) {
+          const pairedCell = cells[inputCellIdx ^ 1];
+          if (!(pairedCell.querySelector && pairedCell.querySelector("input, textarea, [contenteditable='true']"))) {
+            siblingWord = cleanText(pairedCell);
+          }
+        }
+        if (!siblingWord) {
+          for (const c of cells) {
+            if (c !== inputCell && !(c.querySelector && c.querySelector("input, textarea, [contenteditable='true']"))) {
+              const t = cleanText(c);
+              if (t) {
+                siblingWord = t;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      const candidates = buildWordFamilyCandidates(siblingWord);
+      if (candidates.length === 0) break;
+
+      let rowSolved = false;
+      for (const cand of candidates) {
+        if (!activeInput.isConnected || !isVisible(activeInput)) {
+          rowSolved = true;
+          break;
+        }
+        await simulateType(activeInput, cand, 4);
+        let submitBtn = null;
+        const fStart = Date.now();
+        while (Date.now() - fStart < 380) {
+          const scope =
+            (activeInput.closest && activeInput.closest("ef-gapfill-item, td, tr")) ||
+            activeInput.ownerDocument;
+          submitBtn =
+            scope &&
+            Array.from(scope.querySelectorAll("button.typing-status, .typing-status")).find(isVisible);
+          if (submitBtn) break;
+          await sleep(40);
+        }
+        if (submitBtn) {
+          await simulateClick(submitBtn);
+          const cStart = Date.now();
+          while (Date.now() - cStart < 380) {
+            await sleep(40);
+            if (!activeInput.isConnected || !isVisible(activeInput)) {
+              rowSolved = true;
+              break;
+            }
+          }
+        }
+        if (rowSolved) {
+          filled.push(cand);
+          await sleep(100);
+          break;
+        }
+        await sleep(140);
+      }
+      if (!rowSolved) break;
+    }
+
+    const endSt = inspectState();
+    return {
+      success: endSt.canProceed || endSt.elements.filter((e) => e.type === "input").length === 0,
+      message: `Auto-filled ${filled.length} word-family blank(s): ${filled.join(", ")}`,
+      filled
+    };
+  }
+
+  // Dispatch to the matching autonomous solver for the current exerciseType
+  async function solveCurrentExercise() {
+    const st = inspectState();
+    if (st.isProgressTest) {
+      return {
+        success: false,
+        error: "Progress Test detected: autonomous trial-and-error solvers are strictly disabled on formal assessments."
+      };
+    }
+    switch (st.exerciseType) {
+      case "multiple_choice":
+        return await solveMultipleChoice(80);
+      case "selection_gaps":
+        return await solveSelectionGaps();
+      case "categorize_columns":
+        return await solveCategorizeColumns();
+      case "matching_pairs":
+        return await solveMatchingPairs();
+      case "order_dialogue":
+        return await solveOrderDialogue();
+      case "order_sentence": {
+        const isTapSeq = getAllDocs().some((d) =>
+          d.querySelector("ef-sequencing-tap-option-task")
+        );
+        return isTapSeq ? await solveOrderSentence() : await executeSequence("auto");
+      }
+      case "fill_in_the_blanks":
+        return await solveFillInTheBlanks([]);
+      case "writing_essay":
+        return await E.executeEssay("auto");
+      case "speaking_practice":
+        return await executeSkipDrill();
+      case "speaking_avatar":
+        return await E.executeDialogue("");
+      default:
+        return { success: false, error: `No autonomous solver available for exerciseType: ${st.exerciseType}` };
+    }
+  }
+
+  // Step-level Activity Planner: inspects act-1..act-N in ef-activity-navigator to determine
+  // how many activities are passed vs required (> 50%), and which incomplete activity to target next.
+
+  async function executeSequence(spec = "") {
+    const rawCheck = String(spec || "").trim();
+    if ((!rawCheck || rawCheck.toLowerCase() === "auto") && isProgressTest()) {
+      return {
+        success: false,
+        error: "Progress Test detected: heuristic auto-sequencing ('sequence auto') is disabled on formal assessments. Pass the exact target sentence instead."
+      };
+    }
+    const docs = getAllDocs();
+    let orderedList = null;
+    let unorderedList = null;
+    for (const doc of docs) {
+      const container = doc.querySelector("ef-sequencing-tap-option-task, [class*='sequencing']");
+      if (container) {
+        orderedList = container.querySelector(".ordered-item-container, ol");
+        unorderedList = container.querySelector(".unordered-item-container, ul");
+        break;
+      }
+    }
+
+    if (!orderedList || !unorderedList) {
+      return { success: false, error: "No sequencing tap container found (requires ordered/unordered item lists)" };
+    }
+
+    const orderedButtons = Array.from(orderedList.querySelectorAll("button.item, button")).filter(isVisible);
+    for (let i = orderedButtons.length - 1; i >= 0; i--) {
+      await simulateClick(orderedButtons[i]);
+      await sleep(45);
+    }
+    await sleep(80);
+
+    let targetTokens = [];
+    const raw = String(spec || "").trim();
+    if (raw && raw.toLowerCase() !== "auto") {
+      const poolButtons = Array.from(unorderedList.querySelectorAll("button.item, button")).filter(isVisible);
+      const poolTexts = poolButtons.map((b) => cleanText(b));
+      const hasMultiWordButtons = poolTexts.some((t) => t.includes(" "));
+
+      if (raw.includes("|")) {
+        targetTokens = raw.split("|").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+      } else if (raw.includes(",") && poolTexts.every((t) => !t.includes(","))) {
+        targetTokens = raw.split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+      } else if (hasMultiWordButtons) {
+        // Greedily match available pool buttons (multiset by index, supporting duplicate tokens) from left to right!
+        const remainingPool = poolTexts.slice();
+        let rem = raw.replace(/\s+/g, " ");
+        while (rem.trim().length > 0) {
+          const indexed = remainingPool.map((t, idx) => ({ t, idx })).sort((a, b) => b.t.length - a.t.length);
+          const nr = rem.toLowerCase().replace(/['’`]/g, "'");
+          const nrTrimmed = nr.replace(/^[,.?!:;\s]+/, "");
+          const leadingOffset = nr.length - nrTrimmed.length;
+          const match = indexed.find(({ t }) => {
+            const nt = t.toLowerCase().replace(/['’`]/g, "'");
+            const ntTrimmed = nt.replace(/^[,.?!:;\s]+/, "");
+            return nt.length > 0 && (nr.startsWith(nt) || (ntTrimmed.length > 0 && nrTrimmed.startsWith(ntTrimmed)));
+          });
+          if (match) {
+            targetTokens.push(match.t);
+            remainingPool.splice(match.idx, 1);
+            const nt = match.t.toLowerCase().replace(/['’`]/g, "'");
+            const sliceLen = nr.startsWith(nt)
+              ? nt.length
+              : leadingOffset + nt.replace(/^[,.?!:;\s]+/, "").length;
+            rem = rem.slice(sliceLen).trim();
+          } else {
+            const m = rem.match(/^\S+/);
+            if (m) {
+              targetTokens.push(m[0]);
+              rem = rem.slice(m[0].length).trim();
+            } else break;
+          }
+        }
+      } else {
+        targetTokens = raw.split(/\s+/).filter(Boolean);
+      }
+    } else {
+      const poolButtons = Array.from(unorderedList.querySelectorAll("button.item, button")).filter(isVisible);
+      const items = poolButtons.map((b) => ({ text: cleanText(b), el: b }));
+      const firstCandidates = items.filter((it) => /^[A-Z]/.test(it.text) && !/[.?!…]$/.test(it.text));
+      const lastCandidates = items.filter((it) => /[.?!…]+["'”’)]*$/.test(it.text));
+      const middleWords = items.filter((it) => !firstCandidates.includes(it) && !lastCandidates.includes(it));
+      targetTokens = [...firstCandidates, ...middleWords, ...lastCandidates].map((it) => it.text);
+    }
+
+    const norm = (s) => String(s || "").replace(/\\/g, "").replace(/['’`"]/g, "'").trim().toLowerCase();
+    const normNoPunct = (s) => norm(s).replace(/[.,!?;:()]/g, "");
+    const clicked = [];
+    for (const token of targetTokens) {
+      await waitUntilUnlocked(600);
+      const poolButtons = Array.from(unorderedList.querySelectorAll("button.item, button")).filter(isVisible);
+      const cleanTarget = norm(token);
+      const cleanTargetNoPunct = normNoPunct(token);
+      const matchBtn =
+        poolButtons.find((b) => b.getAttribute("data-efekta-id") === token) ||
+        (cleanTarget && poolButtons.find((b) => norm(cleanText(b)) === cleanTarget)) ||
+        (cleanTargetNoPunct && poolButtons.find((b) => normNoPunct(cleanText(b)) === cleanTargetNoPunct)) ||
+        (cleanTarget && poolButtons.find((b) => {
+          const bt = norm(cleanText(b));
+          return bt.length > 0 && cleanTarget.includes(bt);
+        })) ||
+        (cleanTarget && poolButtons.find((b) => norm(cleanText(b)).includes(cleanTarget)));
+
+      if (matchBtn) {
+        await simulateClick(matchBtn);
+        clicked.push(cleanText(matchBtn));
+        await sleep(65);
+      }
+    }
+
+    await sleep(100);
+    let clickedCheck = false;
+    for (const doc of docs) {
+      const checkBtn = doc.querySelector("button.check-task-button, button.next-task-button");
+      if (checkBtn && isVisible(checkBtn) && !checkBtn.disabled) {
+        await simulateClick(checkBtn);
+        clickedCheck = true;
+        break;
+      }
+    }
+
+    if (clickedCheck) {
+      const seqWaitStart = Date.now();
+      while (Date.now() - seqWaitStart < 1800) {
+        await sleep(50);
+        if (probeFastStatus(docs).canAdvance) break;
+        const poolNow = Array.from(unorderedList.querySelectorAll("button.item, button")).filter(isVisible);
+        if (
+          poolNow.length > 0 &&
+          Array.from(orderedList.querySelectorAll("button.is-unassessed, .is-unassessed")).length === 0
+        ) {
+          break;
+        }
+      }
+    }
+
+    return {
+      success: clicked.length > 0,
+      message: `Sequenced ${clicked.length} tokens: ${clicked.join(" ")}`,
+      clicked
+    };
+  }
+
+  // Solver 9: Autonomous Order-Sentence Solver (ef-sequencing-tap-option-task)
+  // After Check, Catalyst permanently locks the contiguous correct prefix in ol.ordered-item-container
+  // and returns the mismatched suffix back to ul.unordered-item-container.
+  async function solveOrderSentence() {
+    if (isProgressTest()) {
+      return {
+        success: false,
+        error: "Progress Test detected: trial-and-error solver ('solve sentence') is strictly disabled on formal assessments."
+      };
+    }
+    await dismissOverlaysIfPresent();
+    const docs = getAllDocs();
+    let orderedList = null;
+    let unorderedList = null;
+    for (const doc of docs) {
+      const container = doc.querySelector("ef-sequencing-tap-option-task");
+      if (container) {
+        orderedList = container.querySelector(".ordered-item-container, ol");
+        unorderedList = container.querySelector(".unordered-item-container, ul");
+        break;
+      }
+    }
+    if (!orderedList || !unorderedList) {
+      return { success: false, message: "No tap-sequencing container found" };
+    }
+
+    const norm = (s) => String(s || "").replace(/\\/g, "").replace(/['’`"]/g, "'").trim().toLowerCase();
+    const getPoolBtns = () =>
+      Array.from(unorderedList.querySelectorAll("button.item, button")).filter(isVisible);
+    const getUnassessedOrderedBtns = () =>
+      Array.from(orderedList.querySelectorAll("button.item, button")).filter((b) => {
+        if (!isVisible(b) || b.disabled) return false;
+        return !isCorrectClass(b) && !(b.parentElement && isCorrectClass(b.parentElement));
+      });
+    const getLockedPrefixLen = () => {
+      const lis = Array.from(orderedList.children || []).filter((li) => isVisible(li));
+      return lis.filter((li) => {
+        const txt = cleanText(li);
+        if (!txt) return false;
+        if (hasClassToken(li, "is-unassessed")) return false;
+        return !li.querySelector(".is-unassessed");
+      }).length;
+    };
+    const findCheckBtn = () => {
+      for (const doc of docs) {
+        const btn = Array.from(
+          doc.querySelectorAll("button.check-task-button, button.next-task-button")
+        ).find((b) => isVisible(b) && /\b(check|submit|проверить)\b/i.test(cleanText(b)));
+        if (btn) return btn;
+      }
+      return null;
+    };
+
+    // Return any pre-placed unlocked tokens back into the pool first (re-query in case Angular re-renders)
+    for (let g = 0; g < 16; g++) {
+      const prePlaced = getUnassessedOrderedBtns();
+      if (prePlaced.length === 0) break;
+      await waitUntilUnlocked(600);
+      await simulateClick(prePlaced[prePlaced.length - 1]);
+      await sleep(65);
+    }
+
+    const triedByPos = new Map();
+    let rounds = 0;
+
+    for (let guard = 0; guard < 32; guard++) {
+      const st = inspectState();
+      if (st.canProceed && !isCheckOrSubmitButton(st)) {
+        return { success: true, message: `Auto-sequenced sentence in ${rounds} round(s)`, rounds };
+      }
+
+      let pool = getPoolBtns();
+      if (pool.length === 0) {
+        const ck = findCheckBtn();
+        if (ck && !ck.disabled) {
+          await simulateClick(ck);
+          rounds++;
+          const w0 = Date.now();
+          while (Date.now() - w0 < 1800) {
+            await sleep(45);
+            if (probeFastStatus(docs).canAdvance) {
+              return { success: true, message: `Auto-sequenced sentence in ${rounds} round(s)`, rounds };
+            }
+            if (getPoolBtns().length > 0) break;
+          }
+          pool = getPoolBtns();
+        }
+        if (pool.length === 0) break;
+      }
+
+      const pos = getLockedPrefixLen();
+      if (!triedByPos.has(pos)) triedByPos.set(pos, new Set());
+      const triedAtPos = triedByPos.get(pos);
+
+      const scored = pool.map((el, idx) => {
+        const text = cleanText(el);
+        const key = norm(text);
+        const isTerminalPunct = /[.?!…]+["'”’)]*$/.test(text);
+        const isCapNonEnd = /^[A-Z]/.test(text) && !isTerminalPunct;
+        const isFirstPerson = /^I(?:'[a-z]+)?$/.test(text);
+        const alreadyTried = triedAtPos.has(key);
+        let rank = 0;
+        if (alreadyTried) rank += 100;
+        if (pos === 0 && isCapNonEnd) rank -= isFirstPerson ? 10 : 20;
+        if (pool.length > 1 && isTerminalPunct) rank += 15;
+        return { text, key, isTerminalPunct, rank, idx };
+      });
+      scored.sort((a, b) => a.rank - b.rank || a.idx - b.idx);
+
+      let head = scored[0];
+      if (triedAtPos.size > 0 && head.rank >= 100) {
+        triedAtPos.clear();
+      }
+      if (head.key) triedAtPos.add(head.key);
+
+      // Put non-terminal tokens before terminal punctuation tokens in the filler tail
+      const tail = scored
+        .filter((x) => x !== head)
+        .sort((a, b) => Number(a.isTerminalPunct) - Number(b.isTerminalPunct) || a.idx - b.idx);
+
+      // Re-query unordered pool on each tap so Angular @for / CDK DOM replacement never skips stale nodes
+      const plannedTokens = [head, ...tail];
+      const countOrderedBtns = () => orderedList.querySelectorAll("button.item, button").length;
+      for (const tok of plannedTokens) {
+        await waitUntilUnlocked(600);
+        const curPool = getPoolBtns();
+        if (curPool.length === 0) break;
+        const btn =
+          curPool.find((b) => norm(cleanText(b)) === tok.key) ||
+          curPool.find((b) => cleanText(b) === tok.text) ||
+          curPool[0];
+        if (!btn) continue;
+        const poolLenBefore = curPool.length;
+        const olLenBefore = countOrderedBtns();
+        await simulateClick(btn);
+        const m0 = Date.now();
+        while (Date.now() - m0 < 240) {
+          await sleep(25);
+          if (getPoolBtns().length < poolLenBefore || countOrderedBtns() > olLenBefore) {
+            break;
+          }
+        }
+        await sleep(30);
+      }
+      for (let extra = 0; extra < 12; extra++) {
+        const leftPool = getPoolBtns();
+        if (leftPool.length === 0) break;
+        await waitUntilUnlocked(600);
+        await simulateClick(leftPool[0]);
+        await sleep(65);
+      }
+
+      const chkStart = Date.now();
+      let checkBtn = findCheckBtn();
+      while (checkBtn && checkBtn.disabled && Date.now() - chkStart < 450) {
+        await sleep(35);
+        checkBtn = findCheckBtn();
+      }
+      if (!checkBtn || checkBtn.disabled) break;
+      await simulateClick(checkBtn);
+      rounds++;
+
+      const wStart = Date.now();
+      while (Date.now() - wStart < 1800) {
+        await sleep(45);
+        if (probeFastStatus(docs).canAdvance) {
+          return { success: true, message: `Auto-sequenced sentence in ${rounds} round(s)`, rounds };
+        }
+        const nowPool = getPoolBtns();
+        if (
+          nowPool.length > 0 &&
+          Array.from(orderedList.querySelectorAll("button.is-unassessed, .is-unassessed")).length === 0
+        ) {
+          await sleep(70);
+          break;
+        }
+      }
+    }
+
+    const endSt = inspectState();
+    const solved = endSt.canProceed && !isCheckOrSubmitButton(endSt);
+    return {
+      success: solved,
+      message: solved
+        ? `Auto-sequenced sentence in ${rounds} round(s)`
+        : `Tested ${rounds} sentence ordering round(s); inspect agentHint.items`,
+      rounds
+    };
+  }
+
+  // `autopilot [maxSteps] [speak]` - drives EVERYTHING that needs no answer knowledge:
+  // lesson overview / passive / video / summaries / self-evaluation / avatar dialogues / optional pronunciation drills.
+  // Stops (needsAgent:true) on the first exercise that needs a real answer and returns its agentHint.
+
+  Object.assign(E, {
+    isCheckOrSubmitButton,
+    solveMultipleChoice,
+    solveSentenceHeuristic,
+    solveSelectionGaps,
+    solveCategorizeColumns,
+    solveMatchingPairs,
+    solveOrderDialogue,
+    solveFillInTheBlanks,
+    executeSequence,
+    solveOrderSentence,
+    solveCurrentExercise
+  });
+})();

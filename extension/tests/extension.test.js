@@ -7,8 +7,15 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const EXT_DIR = path.resolve(__dirname, "..");
+const MANIFEST_JSON = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8"));
 const BACKGROUND_SRC = fs.readFileSync(path.join(EXT_DIR, "background.js"), "utf8");
-const CONTENT_SRC = fs.readFileSync(path.join(EXT_DIR, "content.js"), "utf8");
+const CONTENT_SCRIPT_LIST = MANIFEST_JSON.content_scripts.find(
+  (cs) => Array.isArray(cs.js) && cs.js.includes("content.js")
+).js;
+const CONTENT_SCRIPTS = CONTENT_SCRIPT_LIST.map((relPath) => ({
+  relPath,
+  src: fs.readFileSync(path.join(EXT_DIR, relPath), "utf8")
+}));
 const INJECTED_SRC = fs.readFileSync(path.join(EXT_DIR, "injected.js"), "utf8");
 
 function matchesSimpleSelector(el, sel) {
@@ -495,7 +502,10 @@ function loadContentHarness(url = "https://learn.better.efekta.com/gap/ui/self-s
   win.document = doc;
   win.Event = EventPolyfill;
 
-  vm.runInNewContext(CONTENT_SRC, sandbox, { filename: "content.js" });
+  const ctx = vm.createContext(sandbox);
+  for (const mod of CONTENT_SCRIPTS) {
+    vm.runInContext(mod.src, ctx, { filename: mod.relPath });
+  }
 
   function dispatchCommand(req) {
     return new Promise((resolve) => {
@@ -2971,4 +2981,21 @@ test("Stage 5 optimizations: single-pass gap peeking on next, irregular word-fam
   assert.equal(essayRes.success, true);
   assert.match(ta.value, /^Dear Dr\. Patel,/);
   assert.equal(ta.value.includes("Ms. Ross"), false);
+});
+
+test("Stage 6 modularization: all content modules export functions cleanly, background matches manifest, and re-injection is idempotent", async () => {
+  // 1. Verify background.js CONTENT_SCRIPT_FILES matches manifest.json order identically
+  const bgMatch = BACKGROUND_SRC.match(/const CONTENT_SCRIPT_FILES = \[([\s\S]*?)\];/);
+  assert.ok(bgMatch, "background.js must declare CONTENT_SCRIPT_FILES");
+  const bgList = Array.from(bgMatch[1].matchAll(/"([^"]+)"/g)).map((m) => m[1]);
+  assert.deepEqual(bgList, CONTENT_SCRIPT_LIST);
+
+  // 2. Verify all exported symbols on window.__efekta are defined (no undefined destructures)
+  const h = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  assert.equal(h.win.__efekta_content_active_instance, true);
+  assert.ok(h.win.__efekta && h.win.__efekta.state);
+  const undefinedExports = Object.entries(h.win.__efekta)
+    .filter(([, v]) => v === undefined)
+    .map(([k]) => k);
+  assert.deepEqual(undefinedExports, [], "no module export may be undefined");
 });

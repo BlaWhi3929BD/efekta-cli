@@ -13,7 +13,7 @@ build:
 
 test:
 	@node -e 'JSON.parse(require("fs").readFileSync("extension/manifest.json","utf8"))'
-	@for f in extension/*.js extension/tests/*.js; do node -c "$$f" || exit 1; done
+	@for f in extension/*.js extension/content/*.js extension/tests/*.js; do node -c "$$f" || exit 1; done
 	node --test extension/tests/extension.test.js
 	go vet ./...
 	go test -race -v ./...
