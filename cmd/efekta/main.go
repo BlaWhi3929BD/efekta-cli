@@ -801,8 +801,13 @@ func handleDaemonCmd(subCmd string, jsonOut bool) {
 			}
 			return
 		}
+		pid, convErr := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
 		if !isDaemonRunning() {
-			daemon.RemovePID()
+			if convErr == nil && pid > 0 {
+				daemon.ForceRemovePID(pid)
+			} else {
+				daemon.ForceRemovePID(0)
+			}
 			if jsonOut {
 				printJSON(map[string]interface{}{"success": true, "status": "cleaned_stale_pid", "message": "Daemon was not running (cleaned up stale PID file)."})
 			} else {
@@ -810,23 +815,28 @@ func handleDaemonCmd(subCmd string, jsonOut bool) {
 			}
 			return
 		}
-		pid, err := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
-		if err != nil {
-			daemon.RemovePID()
-			outputError(fmt.Errorf("invalid PID in file"), jsonOut)
+		if convErr != nil || pid <= 0 {
+			daemon.ForceRemovePID(0)
+			outputError(fmt.Errorf("invalid PID in file (%s)", daemon.GetPIDFilePath()), jsonOut)
 			os.Exit(1)
 		}
 		if err := terminateProcess(pid); err != nil {
 			outputError(fmt.Errorf("failed to stop daemon (PID %d): %w", pid, err), jsonOut)
 			os.Exit(1)
 		}
-		for i := 0; i < 15; i++ {
+		stopped := false
+		for i := 0; i < 25; i++ {
 			if !isDaemonRunning() {
+				stopped = true
 				break
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
-		daemon.RemovePID()
+		if !stopped {
+			outputError(fmt.Errorf("daemon (PID %d) did not stop within timeout; stop the process manually", pid), jsonOut)
+			os.Exit(1)
+		}
+		daemon.ForceRemovePID(pid)
 		if jsonOut {
 			printJSON(map[string]interface{}{"success": true, "status": "stopped", "pid": pid})
 		} else {

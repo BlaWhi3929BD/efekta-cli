@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	maxTTSRunes   = 2000
-	maxAudioBytes = 8 * 1024 * 1024
+	maxTTSRunes      = 2000
+	maxAudioBytes    = 8 * 1024 * 1024
+	maxTTSCacheBytes = 16 * 1024 * 1024
 )
 
 var validTTSLangRe = regexp.MustCompile(`^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$`)
@@ -55,8 +56,9 @@ type ttsResponse struct {
 }
 
 var (
-	ttsCacheMu sync.Mutex
-	ttsCache   = make(map[string][]byte)
+	ttsCacheMu    sync.Mutex
+	ttsCache      = make(map[string][]byte)
+	ttsCacheBytes int
 
 	ipv4HTTPClient = &http.Client{
 		Timeout: 6 * time.Second,
@@ -124,6 +126,17 @@ func splitTextChunks(text string, maxLen int) []string {
 
 // SynthesizeTTS generates MP3 audio bytes for an English phrase using fast IPv4 Google TTS with gtts-cli fallback.
 func SynthesizeTTS(text, lang string) ([]byte, error) {
+	return SynthesizeTTSContext(context.Background(), text, lang)
+}
+
+// SynthesizeTTSContext is context-aware SynthesizeTTS with bounded total output and cache memory.
+func SynthesizeTTSContext(ctx context.Context, text, lang string) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, fmt.Errorf("empty text for TTS")
@@ -151,12 +164,20 @@ func SynthesizeTTS(text, lang string) ([]byte, error) {
 	directOK := len(chunks) > 0
 
 	for _, chunk := range chunks {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		remaining := maxAudioBytes - combined.Len()
+		if remaining <= 0 {
+			directOK = false
+			break
+		}
 		u := fmt.Sprintf(
 			"https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=%s&q=%s",
 			url.QueryEscape(lang),
 			url.QueryEscape(chunk),
 		)
-		req, err := http.NewRequest(http.MethodGet, u, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			directOK = false
 			break
@@ -167,9 +188,13 @@ func SynthesizeTTS(text, lang string) ([]byte, error) {
 			directOK = false
 			break
 		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+		limit := int64(remaining) + 1
+		if limit > 4*1024*1024+1 {
+			limit = 4*1024*1024 + 1
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, limit))
 		resp.Body.Close()
-		if readErr != nil || resp.StatusCode != http.StatusOK || len(body) < 256 {
+		if readErr != nil || resp.StatusCode != http.StatusOK || len(body) < 256 || combined.Len()+len(body) > maxAudioBytes {
 			directOK = false
 			break
 		}
@@ -179,26 +204,33 @@ func SynthesizeTTS(text, lang string) ([]byte, error) {
 	var audioBytes []byte
 	if directOK && combined.Len() > 256 {
 		audioBytes = combined.Bytes()
-	} else {
+	} else if ctx.Err() == nil {
 		// Strategy 2: gtts-cli CLI fallback (bounded timeout + "--" end-of-options prevents CLI flag injection)
 		if gttsPath, err := exec.LookPath("gtts-cli"); err == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			gttsCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, gttsPath, "-l", lang, "--", text)
+			cmd := exec.CommandContext(gttsCtx, gttsPath, "-l", lang, "--", text)
 			out, err := cmd.Output()
-			if err == nil && len(out) > 256 {
+			if err == nil && len(out) > 256 && len(out) <= maxAudioBytes {
 				audioBytes = out
 			}
 		}
 	}
 
 	if len(audioBytes) == 0 {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("failed to synthesize TTS audio for %q", text)
 	}
 
 	ttsCacheMu.Lock()
-	if len(ttsCache) > 64 {
+	if len(ttsCache) >= 64 || ttsCacheBytes+len(audioBytes) > maxTTSCacheBytes {
 		ttsCache = make(map[string][]byte)
+		ttsCacheBytes = 0
+	}
+	if _, exists := ttsCache[cacheKey]; !exists {
+		ttsCacheBytes += len(audioBytes)
 	}
 	ttsCache[cacheKey] = audioBytes
 	ttsCacheMu.Unlock()
@@ -438,7 +470,15 @@ var remoteAudioHTTPClient = &http.Client{
 
 // FetchRemoteAudio fetches reference audio bytes from a validated public https:// media URL
 func FetchRemoteAudio(rawURL string) ([]byte, string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	return FetchRemoteAudioContext(context.Background(), rawURL)
+}
+
+// FetchRemoteAudioContext fetches reference audio bytes with caller context cancellation.
+func FetchRemoteAudioContext(parentCtx context.Context, rawURL string) ([]byte, string, error) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 6*time.Second)
 	defer cancel()
 
 	parsed, err := validateRemoteAudioURL(ctx, rawURL)
@@ -515,7 +555,7 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
 	if req.URL != "" {
-		data, mime, err := FetchRemoteAudio(req.URL)
+		data, mime, err := FetchRemoteAudioContext(r.Context(), req.URL)
 		if err != nil {
 			_ = json.NewEncoder(w).Encode(ttsResponse{Success: false, Error: err.Error()})
 			return
@@ -529,7 +569,7 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	audioBytes, err := SynthesizeTTS(req.Text, req.Lang)
+	audioBytes, err := SynthesizeTTSContext(r.Context(), req.Text, req.Lang)
 	if err != nil {
 		_ = json.NewEncoder(w).Encode(ttsResponse{Success: false, Error: err.Error()})
 		return

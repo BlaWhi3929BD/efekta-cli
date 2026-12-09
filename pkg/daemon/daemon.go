@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -319,6 +320,8 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Bad JSON: %v", err), http.StatusBadRequest)
 		return
 	}
+	// Always assign a fresh server-generated request ID for HTTP API calls to prevent ID collision/hijacking.
+	cmd.ID = ""
 
 	timeout := CommandTimeout(cmd)
 
@@ -404,19 +407,44 @@ func GetLogFilePath() string {
 	return filepath.Join(os.TempDir(), "efekta-daemon.log")
 }
 
-func WritePID() error {
-	return os.WriteFile(GetPIDFilePath(), []byte(strconv.Itoa(os.Getpid())), 0600)
+func writePIDAt(pidPath string, pid int) error {
+	return os.WriteFile(pidPath, []byte(strconv.Itoa(pid)), 0600)
 }
 
-func RemovePID() {
-	pidPath := GetPIDFilePath()
+func removeOwnPIDAt(pidPath string, selfPID int) {
 	data, err := os.ReadFile(pidPath)
 	if err == nil {
-		if pid, convErr := strconv.Atoi(strings.TrimSpace(string(data))); convErr == nil && pid != os.Getpid() {
+		if pid, convErr := strconv.Atoi(strings.TrimSpace(string(data))); convErr == nil && pid != selfPID {
 			return
 		}
 	}
 	_ = os.Remove(pidPath)
+}
+
+func forceRemovePIDAt(pidPath string, expectedPID int) {
+	if expectedPID > 0 {
+		data, err := os.ReadFile(pidPath)
+		if err == nil {
+			if pid, convErr := strconv.Atoi(strings.TrimSpace(string(data))); convErr == nil && pid != expectedPID {
+				return
+			}
+		}
+	}
+	_ = os.Remove(pidPath)
+}
+
+func WritePID() error {
+	return writePIDAt(GetPIDFilePath(), os.Getpid())
+}
+
+func RemovePID() {
+	removeOwnPIDAt(GetPIDFilePath(), os.Getpid())
+}
+
+// ForceRemovePID removes the PID file from a CLI caller (stale cleanup or post-stop cleanup on Windows).
+// When expectedPID > 0, it only removes the file if it still matches expectedPID (or holds non-numeric content).
+func ForceRemovePID(expectedPID int) {
+	forceRemovePIDAt(GetPIDFilePath(), expectedPID)
 }
 
 // NewMux returns the HTTP handler mux (used by both Run and unit tests)
@@ -492,6 +520,32 @@ func actionBaseTimeout(action string) time.Duration {
 	return 25 * time.Second
 }
 
+func waitDurationTimeout(delayMs int, rawTarget string) time.Duration {
+	ms := delayMs
+	if ms <= 0 && rawTarget != "" {
+		s := strings.ToLower(strings.TrimSpace(rawTarget))
+		if strings.HasSuffix(s, "ms") {
+			if n, err := strconv.Atoi(strings.TrimSuffix(s, "ms")); err == nil && n > 0 {
+				ms = n
+			}
+		} else if strings.HasSuffix(s, "s") {
+			if f, err := strconv.ParseFloat(strings.TrimSuffix(s, "s"), 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 {
+				ms = int(f * 1000)
+			}
+		} else if n, err := strconv.Atoi(s); err == nil && n > 0 {
+			ms = n
+		}
+	}
+	if ms <= 0 {
+		return 0
+	}
+	t := time.Duration(ms)*time.Millisecond + 15*time.Second
+	if t > 300*time.Second {
+		return 300 * time.Second
+	}
+	return t
+}
+
 // CommandTimeout returns how long the daemon waits for the browser extension to answer a command.
 // Long-running macros (dialogue, autopilot) legitimately take minutes: every avatar turn plays video and speech.
 func CommandTimeout(cmd protocol.Command) time.Duration {
@@ -501,8 +555,19 @@ func CommandTimeout(cmd protocol.Command) time.Duration {
 			if subTimeout := actionBaseTimeout(sub.Action); subTimeout > timeout {
 				timeout = subTimeout
 			}
+			if strings.EqualFold(sub.Action, "wait") || strings.EqualFold(sub.Action, "sleep") {
+				if wt := waitDurationTimeout(sub.DelayMs, sub.Target); wt > timeout {
+					timeout = wt
+				}
+			}
 		}
 		return timeout
 	}
-	return actionBaseTimeout(cmd.Action)
+	timeout := actionBaseTimeout(cmd.Action)
+	if strings.EqualFold(cmd.Action, "wait") || strings.EqualFold(cmd.Action, "sleep") {
+		if wt := waitDurationTimeout(cmd.DelayMs, cmd.Target); wt > timeout {
+			timeout = wt
+		}
+	}
+	return timeout
 }

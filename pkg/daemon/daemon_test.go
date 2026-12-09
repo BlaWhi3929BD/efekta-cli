@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -478,5 +480,144 @@ func TestValidateRemoteAudioURLBlocksSSRF(t *testing.T) {
 	}
 	if _, err := validateRemoteAudioURL(context.Background(), "https://8.8.8.8/audio.mp3"); err != nil {
 		t.Errorf("expected public HTTPS IP URL to pass validation, got: %v", err)
+	}
+}
+
+func TestPIDLifecycleRemoveOwnAndForceRemove(t *testing.T) {
+	pidPath := filepath.Join(t.TempDir(), ".efekta-daemon.pid")
+
+	if err := writePIDAt(pidPath, 4242); err != nil {
+		t.Fatalf("writePIDAt failed: %v", err)
+	}
+	// removeOwnPIDAt with another PID (e.g. CLI PID) must NOT remove a running daemon's PID file
+	removeOwnPIDAt(pidPath, 9999)
+	if _, err := os.Stat(pidPath); err != nil {
+		t.Fatalf("expected PID file to remain when selfPID does not match: %v", err)
+	}
+
+	// forceRemovePIDAt with mismatched expectedPID must NOT delete a newer daemon's PID file
+	forceRemovePIDAt(pidPath, 1111)
+	if _, err := os.Stat(pidPath); err != nil {
+		t.Fatalf("expected PID file to remain when expectedPID does not match: %v", err)
+	}
+
+	// forceRemovePIDAt with matching expectedPID MUST remove stale/stopped daemon PID file
+	forceRemovePIDAt(pidPath, 4242)
+	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
+		t.Fatalf("expected PID file to be removed by forceRemovePIDAt, got err=%v", err)
+	}
+
+	// Corrupted/invalid PID file cleaned up with expectedPID=0
+	if err := os.WriteFile(pidPath, []byte("not-a-pid"), 0600); err != nil {
+		t.Fatalf("write corrupted pid: %v", err)
+	}
+	forceRemovePIDAt(pidPath, 0)
+	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
+		t.Fatalf("expected corrupted PID file to be removed, got err=%v", err)
+	}
+
+	// removeOwnPIDAt with matching selfPID removes file cleanly
+	if err := writePIDAt(pidPath, 7777); err != nil {
+		t.Fatalf("writePIDAt failed: %v", err)
+	}
+	removeOwnPIDAt(pidPath, 7777)
+	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
+		t.Fatalf("expected PID file to be removed by matching removeOwnPIDAt, got err=%v", err)
+	}
+}
+
+func TestHandleAPIOverwritesClientSuppliedID(t *testing.T) {
+	srv := NewServer()
+	ts := httptest.NewServer(srv.NewMux())
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	dialer := websocket.Dialer{NetDialContext: (&http.Transport{}).DialContext}
+	header := http.Header{}
+	header.Set("Origin", "chrome-extension://idtest")
+	conn, _, err := dialer.Dial(wsURL, header)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	_ = conn.WriteJSON(protocol.Response{Type: "hello", HasEfektaTab: true, TabURL: "https://learn.better.efekta.com/"})
+	time.Sleep(30 * time.Millisecond)
+
+	seenID := make(chan string, 1)
+	go func() {
+		var cmd protocol.Command
+		if err := conn.ReadJSON(&cmd); err == nil {
+			seenID <- cmd.ID
+			_ = conn.WriteJSON(protocol.Response{ID: cmd.ID, Success: true, Message: "ok"})
+		}
+	}()
+
+	body, _ := json.Marshal(protocol.Command{ID: "spoofed-id", Action: "status"})
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/exec", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(ClientHeader, ClientValue)
+	resp, err := (&http.Client{Transport: &http.Transport{}}).Do(req)
+	if err != nil {
+		t.Fatalf("HTTP exec failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	gotID := <-seenID
+	if gotID == "" || gotID == "spoofed-id" {
+		t.Fatalf("expected server-generated request ID, got %q", gotID)
+	}
+}
+
+func TestCommandTimeoutExtendsForLongWait(t *testing.T) {
+	if got := CommandTimeout(protocol.Command{Action: "wait", Target: "90s"}); got != 105*time.Second {
+		t.Errorf("expected 105s timeout for wait 90s, got %v", got)
+	}
+	batch := protocol.Command{
+		Action: "batch",
+		Commands: []protocol.BatchSubCommand{
+			{Action: "sleep", DelayMs: 100000, Target: "100000"},
+			{Action: "next"},
+		},
+	}
+	if got := CommandTimeout(batch); got != 115*time.Second {
+		t.Errorf("expected 115s timeout for batch with 100s sleep, got %v", got)
+	}
+}
+
+func TestHandleTTSAuthSSRFAndContextCancel(t *testing.T) {
+	srv := NewServer()
+	mux := srv.NewMux()
+
+	// Missing client header rejected
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/api/tts", strings.NewReader(`{"text":"hello"}`))
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without client header, got %d", rec.Code)
+	}
+
+	// SSRF audio URL rejected gracefully with JSON error
+	recSSRF := httptest.NewRecorder()
+	reqSSRF := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/api/tts", strings.NewReader(`{"url":"https://127.0.0.1/secret.mp3"}`))
+	reqSSRF.Header.Set(ClientHeader, ClientValue)
+	reqSSRF.Header.Set("Origin", "moz-extension://test-ext")
+	mux.ServeHTTP(recSSRF, reqSSRF)
+	if recSSRF.Code != http.StatusOK {
+		t.Fatalf("expected 200 JSON error payload for blocked audio URL, got %d", recSSRF.Code)
+	}
+	var tResp ttsResponse
+	if err := json.Unmarshal(recSSRF.Body.Bytes(), &tResp); err != nil || tResp.Success || !strings.Contains(tResp.Error, "blocked") {
+		t.Fatalf("expected blocked SSRF JSON error, got: %s", recSSRF.Body.String())
+	}
+
+	// Canceled context fails immediately without network/process calls
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := SynthesizeTTSContext(canceledCtx, "hello", "en"); err == nil {
+		t.Error("expected canceled context error from SynthesizeTTSContext")
+	}
+	if _, _, err := FetchRemoteAudioContext(canceledCtx, "https://8.8.8.8/a.mp3"); err == nil {
+		t.Error("expected canceled context error from FetchRemoteAudioContext")
 	}
 }
