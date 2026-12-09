@@ -259,6 +259,79 @@
     return raw;
   }
 
+  const NEXT_BTN_TEXT_RE =
+    /^(next|start next step|continue|submit|check|proceed|done|finish|start lesson|try again|back to lesson overview|return to unit overview|generate feedback|далее|продолжить|проверить|готово)$/i;
+  const CHECK_SUBMIT_RE = /\b(check|submit|проверить)\b/i;
+
+  // Lightweight zero-mutation DOM probe for hot polling loops (avoids full inspectState() layout thrashing)
+  function probeFastStatus(docs) {
+    docs = docs || getAllDocs();
+    let nextEl = null;
+    let isCheck = false;
+    let hasIncorrectFeedback = false;
+
+    for (const doc of docs) {
+      const btns = Array.from(
+        doc.querySelectorAll(
+          "button.next-task-button, button.check-task-button, button.self-evaluation-submit, button, [role='button']"
+        )
+      );
+      for (const b of btns) {
+        if (!isVisible(b)) continue;
+        const cls = getClassName(b).toLowerCase();
+        if (
+          b.disabled === true ||
+          b.getAttribute("aria-disabled") === "true" ||
+          isDisabledClass(cls) ||
+          cls.includes("no-pointer")
+        ) {
+          continue;
+        }
+        if (cls.includes("target-word") || cls.includes("word") || cls.includes("flip-btn")) {
+          continue;
+        }
+        const txt = cleanText(b);
+        if (
+          cls.includes("next-task-button") ||
+          cls.includes("self-evaluation-submit") ||
+          NEXT_BTN_TEXT_RE.test(txt)
+        ) {
+          nextEl = b;
+          isCheck = CHECK_SUBMIT_RE.test(txt);
+          break;
+        }
+      }
+      if (nextEl) break;
+    }
+
+    for (const doc of docs) {
+      const fb = Array.from(
+        doc.querySelectorAll("[class*='feedback'], [class*=' result'], [role='alert']")
+      );
+      for (const f of fb) {
+        if (!isVisible(f)) continue;
+        const fCls = getClassName(f).toLowerCase();
+        if (
+          isIncorrectClass(fCls) ||
+          hasClassToken(fCls, /(?:^|[-_])(wrong|error)(?:$|[-_])/)
+        ) {
+          hasIncorrectFeedback = true;
+          break;
+        }
+      }
+      if (hasIncorrectFeedback) break;
+    }
+
+    return {
+      canProceed: !!nextEl,
+      canAdvance: !!nextEl && !isCheck && !hasIncorrectFeedback,
+      hasCheckBtn: !!nextEl && isCheck,
+      checkBtnEl: nextEl && isCheck ? nextEl : null,
+      nextEl,
+      hasIncorrectFeedback
+    };
+  }
+
   // Wait automatically until Efekta's transient UI locks (.locked, .item-disabled, card cooldown) clear
   async function waitUntilUnlocked(maxWaitMs = 1600) {
     const start = Date.now();
@@ -1144,6 +1217,7 @@
       const pointerCandidates = doc.querySelectorAll("div, span, li, label");
       for (const node of pointerCandidates) {
         if (rawSet.has(node)) continue;
+        if (node.matches && node.matches(containerBlacklistSelector)) continue;
         const r = node.getBoundingClientRect();
         if (r.width >= 20 && r.width <= 700 && r.height >= 18 && r.height <= 220) {
           try {
@@ -2168,9 +2242,11 @@
           return { success: true, message: "Media playback finished", media };
         }
       } else if (cond === "next" || cond === "proceed") {
-        const st = inspectState();
-        if (st.canProceed) {
-          return { success: true, message: `Next button unlocked (${st.nextButtonId})` };
+        if (probeFastStatus().canProceed) {
+          const st = inspectState();
+          if (st.canProceed) {
+            return { success: true, message: `Next button unlocked (${st.nextButtonId})` };
+          }
         }
       }
       await sleep(100);
@@ -2754,8 +2830,8 @@
     // Wait briefly for Next/Check button to unlock after committing all gaps
     const unlockStart = Date.now();
     while (Date.now() - unlockStart < 600) {
-      if (inspectState().canProceed) break;
-      await sleep(60);
+      if (probeFastStatus().canProceed) break;
+      await sleep(50);
     }
 
     return {
@@ -2970,7 +3046,6 @@
 
       // On step > 0, stop immediately as soon as we land on an interactive exercise!
       if (step > 0 && isInteractiveExercise(st)) {
-        await autoPeekSelectionGapOptions(st);
         return {
           success: true,
           message: `Advanced ${hops} screen(s) to ${st.exerciseType}`,
@@ -3042,9 +3117,8 @@
             // Wait up to 4.5s for Efekta's AI feedback screen (next-1) to appear
             const waitStart = Date.now();
             while (Date.now() - waitStart < 4500) {
-              await sleep(200);
-              const checkSt = inspectState();
-              if (checkSt.canProceed) break;
+              await sleep(160);
+              if (probeFastStatus().canProceed) break;
             }
             break;
           }
@@ -3168,7 +3242,6 @@
       await dismissOverlaysIfPresent();
       const afterSt = inspectState();
       if (isInteractiveExercise(afterSt)) {
-        await autoPeekSelectionGapOptions(afterSt);
         return {
           success: true,
           message: `Advanced ${hops} screen(s) to ${afterSt.exerciseType}`,
@@ -3180,7 +3253,6 @@
     }
 
     const finalSt = inspectState();
-    await autoPeekSelectionGapOptions(finalSt);
     return {
       success: true,
       message: `Fast-forwarded ${hops} screen(s) (current: ${finalSt.exerciseType})`,
@@ -3694,18 +3766,28 @@
       }
     }
 
+    const isElMarkedCorrect = (el) =>
+      !!(el && (isCorrectClass(el) || (el.closest && el.closest(".correct, .is-correct"))));
+    const isElMarkedIncorrect = (el) =>
+      !!(
+        el &&
+        (isIncorrectClass(el) ||
+          (el.closest && el.closest(".incorrect, .is-incorrect")) ||
+          (el.querySelector && el.querySelector(".incorrect, .is-incorrect")))
+      );
+
     const clicked = [];
     for (const { meta, domEl, text } of candidates) {
       await waitUntilUnlocked(1200);
-      const targetEl = (domEl && domEl.isConnected) ? domEl : findInteractiveByText(text);
+      const targetEl = domEl && domEl.isConnected ? domEl : findInteractiveByText(text);
       if (!targetEl) continue;
 
       // If already selected and marked correct, keep it
-      if (targetEl.classList.contains("correct") || (targetEl.closest && targetEl.closest(".correct"))) {
+      if (isElMarkedCorrect(targetEl)) {
         continue;
       }
       // Skip if already marked incorrect
-      if (targetEl.classList.contains("incorrect") || (targetEl.closest && targetEl.closest(".incorrect"))) {
+      if (isElMarkedIncorrect(targetEl)) {
         continue;
       }
 
@@ -3713,52 +3795,43 @@
         await simulateClick(targetEl);
         if (clickTry === 0) clicked.push(`${meta.id} ("${text}")`);
 
-        // Fast-poll: abort immediately if marked incorrect (within 30-50ms)!
+        // Zero-mutation fast-poll: abort immediately if marked incorrect (within 30-50ms)!
         let sawOutcome = false;
         let wasIncorrect = false;
         const waitStart = Date.now();
         while (Date.now() - waitStart < Math.max(delayMs, 240)) {
           await sleep(30);
-          const checkSt = inspectState();
-          if (checkSt.canProceed && !isCheckOrSubmitButton(checkSt) && !checkSt.feedback.startsWith("incorrect")) {
-            return {
-              success: true,
-              message: `Unlocked progression with ${meta.id} ("${text}")`,
-              nextButtonId: checkSt.nextButtonId,
-              clicked
-            };
+          const fast = probeFastStatus();
+          if (fast.canAdvance) {
+            const checkSt = inspectState();
+            if (checkSt.canProceed && !isCheckOrSubmitButton(checkSt) && !checkSt.feedback.startsWith("incorrect")) {
+              return {
+                success: true,
+                message: `Unlocked progression with ${meta.id} ("${text}")`,
+                nextButtonId: checkSt.nextButtonId,
+                clicked
+              };
+            }
           }
 
-          const elNow = resolveElement(meta.id) || targetEl;
-          const hasIncClass = elNow && (
-            elNow.classList.contains("incorrect") ||
-            (elNow.closest && elNow.closest(".incorrect")) ||
-            (elNow.querySelector && elNow.querySelector(".incorrect"))
-          );
-          if (hasIncClass || (checkSt.feedback && checkSt.feedback.startsWith("incorrect"))) {
+          const elNow = targetEl.isConnected ? targetEl : findInteractiveByText(text) || targetEl;
+          if (isElMarkedIncorrect(elNow) || fast.hasIncorrectFeedback) {
             sawOutcome = true;
             wasIncorrect = true;
             // In multi-select checkboxes, deselect the wrong option so it doesn't block progress
-            if (elNow.classList.contains("is-selected") || elNow.getAttribute("aria-checked") === "true") {
+            if (elNow && (elNow.classList.contains("is-selected") || elNow.getAttribute("aria-checked") === "true")) {
               await simulateClick(elNow);
               await sleep(40);
             }
             break;
           }
 
-          const hasCorClass = elNow && (
-            elNow.classList.contains("correct") ||
-            (elNow.closest && elNow.closest(".correct"))
-          );
-          if (hasCorClass) {
+          if (isElMarkedCorrect(elNow)) {
             sawOutcome = true;
             break;
           }
 
-          const hasCheckBtn = checkSt.elements.some(
-            (e) => e.type === "next_btn" && !e.disabled && /\b(check|submit|проверить)\b/i.test(e.text)
-          );
-          if (hasCheckBtn) {
+          if (fast.hasCheckBtn) {
             sawOutcome = true;
             break;
           }
@@ -3779,25 +3852,18 @@
       }
 
       // Check if a Check/Submit button appeared and needs clicking
-      const curState = inspectState();
-      const checkBtn = curState.elements.find(
-        (e) => e.type === "next_btn" && !e.disabled && /\b(check|submit|проверить)\b/i.test(e.text)
-      );
-      if (checkBtn) {
-        const checkEl = resolveElement(checkBtn.id);
-        if (checkEl) {
-          await simulateClick(checkEl);
-          await sleep(100);
+      const fastAfter = probeFastStatus();
+      if (fastAfter.checkBtnEl) {
+        await simulateClick(fastAfter.checkBtnEl);
+        await sleep(100);
+        const fastPost = probeFastStatus();
+        const elAfter = targetEl.isConnected ? targetEl : findInteractiveByText(text) || targetEl;
+        const markedInc = isElMarkedIncorrect(elAfter);
+        if (fastPost.canAdvance && !markedInc) {
           const afterCheck = inspectState();
-          const elAfter = resolveElement(meta.id) || targetEl;
-          const markedInc = elAfter && (
-            elAfter.classList.contains("incorrect") ||
-            (elAfter.closest && elAfter.closest(".incorrect"))
-          );
           if (
             afterCheck.canProceed &&
             !isCheckOrSubmitButton(afterCheck) &&
-            !markedInc &&
             !afterCheck.feedback.startsWith("incorrect")
           ) {
             return {
@@ -3807,10 +3873,10 @@
               clicked
             };
           }
-          if (markedInc) {
-            await sleep(220);
-            await waitUntilUnlocked(1200);
-          }
+        }
+        if (markedInc) {
+          await sleep(220);
+          await waitUntilUnlocked(1200);
         }
       }
     }
@@ -4655,12 +4721,46 @@
       }
     }
 
+    const IRREGULAR_WORD_FAMILIES = [
+      ["choose", "choice"], ["succeed", "success"], ["fail", "failure"], ["grow", "growth"],
+      ["lose", "loss"], ["respond", "response"], ["complain", "complaint"], ["explain", "explanation"],
+      ["maintain", "maintenance"], ["receive", "receipt"], ["believe", "belief"], ["advise", "advice"],
+      ["analyze", "analysis"], ["analyse", "analysis"], ["solve", "solution"], ["describe", "description"],
+      ["produce", "production"], ["reduce", "reduction"], ["introduce", "introduction"],
+      ["apply", "application"], ["decide", "decision"], ["depend", "dependence"], ["differ", "difference"],
+      ["prefer", "preference"], ["perform", "performance"], ["attend", "attendance"], ["appear", "appearance"],
+      ["assist", "assistance"], ["accept", "acceptance"], ["exist", "existence"], ["insist", "insistence"],
+      ["persist", "persistence"], ["refer", "reference"], ["occur", "occurrence"], ["deliver", "delivery"],
+      ["discover", "discovery"], ["recover", "recovery"], ["injure", "injury"], ["vary", "variety"],
+      ["satisfy", "satisfaction"], ["qualify", "qualification"], ["identify", "identification"],
+      ["modify", "modification"], ["notify", "notification"], ["specify", "specification"],
+      ["clarify", "clarification"], ["simplify", "simplification"], ["verify", "verification"],
+      ["justify", "justification"], ["compete", "competition"], ["repeat", "repetition"],
+      ["recognize", "recognition"], ["define", "definition"], ["permit", "permission"], ["admit", "admission"],
+      ["submit", "submission"], ["commit", "commitment"], ["argue", "argument"], ["judge", "judgment"],
+      ["know", "knowledge"], ["think", "thought"], ["speak", "speech"], ["fly", "flight"],
+      ["see", "sight"], ["prove", "proof"], ["sell", "sale"], ["live", "life"], ["die", "death"],
+      ["marry", "marriage"], ["store", "storage"], ["use", "usage"], ["sign", "signature"],
+      ["depart", "departure"], ["expose", "exposure"], ["please", "pleasure"], ["close", "closure"],
+      ["apologize", "apology"], ["criticize", "criticism"], ["emphasize", "emphasis"],
+      ["expand", "expansion"], ["extend", "extension"], ["comprehend", "comprehension"],
+      ["divide", "division"], ["provide", "provision"], ["revise", "revision"], ["supervise", "supervision"],
+      ["persuade", "persuasion"], ["include", "inclusion"], ["exclude", "exclusion"], ["conclude", "conclusion"]
+    ];
+    const irregularMap = new Map();
+    for (const [a, b] of IRREGULAR_WORD_FAMILIES) {
+      if (!irregularMap.has(a)) irregularMap.set(a, []);
+      if (!irregularMap.has(b)) irregularMap.set(b, []);
+      irregularMap.get(a).push(b);
+      irregularMap.get(b).push(a);
+    }
+
     const buildWordFamilyCandidates = (baseWord) => {
       const w = String(baseWord || "").trim().toLowerCase();
       if (!w || w.length < 3) return [];
       const cands = [];
       const push = (x) => {
-        if (x && x.length >= 3 && !cands.includes(x)) cands.push(x);
+        if (x && x.length >= 3 && !cands.includes(x) && cands.length < 14) cands.push(x);
       };
 
       // Prioritize any word from autoReadNotes that shares a 4-letter stem with w
@@ -4670,7 +4770,15 @@
       }
       if (noteWords.includes(w)) push(w);
 
-      // Noun -> Verb derivations (including plural -ations / -ments / -als)
+      // Exact irregular / common B1-C1 verb<->noun pairs
+      if (irregularMap.has(w)) {
+        for (const form of irregularMap.get(w)) push(form);
+      }
+
+      // Noun -> Verb derivations (including plural -ations / -ments / -als / -ances / -ences)
+      if (w.endsWith("ification")) {
+        push(w.slice(0, -7) + "y"); // clarification -> clarify, modification -> modify
+      }
       if (w.endsWith("ations")) {
         push(w.slice(0, -4) + "e"); // congratulations -> congratulate, negotiations -> negotiate
         push(w.slice(0, -6)); // expectations -> expect
@@ -4690,6 +4798,14 @@
         push(w.slice(0, -4) + "d");
         push(w.slice(0, -3) + "s"); // discussion -> discuss
       }
+      if (w.endsWith("tion")) {
+        push(w.slice(0, -3)); // protection -> protect, connection -> connect
+        push(w.slice(0, -3) + "e"); // creation -> create
+      }
+      if (w.endsWith("ance") || w.endsWith("ence")) {
+        push(w.slice(0, -4)); // performance -> perform, attendance -> attend, dependence -> depend
+        push(w.slice(0, -4) + "e");
+      }
       if (w.endsWith("al")) {
         push(w.slice(0, -2) + "e"); // proposal -> propose, approval -> approve
         push(w.slice(0, -2));
@@ -4700,19 +4816,32 @@
       if (w.endsWith("ment")) {
         push(w.slice(0, -4)); // replacement -> replace, agreement -> agree
       }
+      if (w.endsWith("ure")) {
+        push(w.slice(0, -3)); // failure -> fail, departure -> depart
+        push(w.slice(0, -3) + "e");
+      }
       // Zero-derivation (start -> start, budget -> budget, promise -> promise, regret -> regret, doubt -> doubt, pressure -> pressure)
       push(w);
       // Verb -> Noun derivations
-      if (w.endsWith("e")) {
+      if (w.endsWith("ify")) {
+        push(w.slice(0, -1) + "ication"); // clarify -> clarification
+      } else if (w.endsWith("y") && !/[aeiou]y$/.test(w)) {
+        push(w.slice(0, -1) + "ication");
+        push(w.slice(0, -1) + "ial");
+        push(w.slice(0, -1) + "iance");
+      } else if (w.endsWith("e")) {
         push(w.slice(0, -1) + "al"); // propose -> proposal
         push(w.slice(0, -1) + "ation"); // evaluate -> evaluation, integrate -> integration
         push(w.slice(0, -1) + "ations"); // congratulate -> congratulations
         push(w + "ment"); // replace -> replacement, agree -> agreement
         if (w.endsWith("de")) push(w.slice(0, -2) + "sion"); // conclude -> conclusion
+        if (w.endsWith("te")) push(w.slice(0, -1) + "ion"); // create -> creation
       } else {
         push(w + "ation"); // resign -> resignation
-        push(w + "ion"); // discuss -> discussion
-        push(w + "ment");
+        push(w + "ion"); // discuss -> discussion, protect -> protection
+        push(w + "ment"); // develop -> development
+        push(w + "ance"); // perform -> performance
+        push(w + "ence"); // depend -> dependence
         push(w + "al");
       }
       return cands;
@@ -5283,15 +5412,28 @@
       const hasMic = st.elements.some((e) => e.type === "mic_btn");
       let res = null;
       if (hasMic) {
-        // Wait up to 35s for avatar video to finish speaking this turn and unlock mic
+        // Wait up to 35s for avatar video to finish speaking this turn and unlock mic (lightweight DOM probe)
         const mediaWaitStart = Date.now();
         while (Date.now() - mediaWaitStart < 35000) {
           const m = getMediaStatus();
-          const micMeta = (inspectState().elements || []).find((e) => e.type === "mic_btn");
-          if ((!m.isPlaying || m.paused || m.ended) && (!micMeta || !micMeta.disabled)) {
+          let micDisabled = false;
+          for (const d of getAllDocs()) {
+            const micNode = d.querySelector(
+              "button.audio-recorder-btn, .mic-button, .speech-action-control, [data-qa='audio-record-or-play']"
+            );
+            if (micNode && isVisible(micNode)) {
+              const mCls = getClassName(micNode).toLowerCase();
+              micDisabled =
+                micNode.disabled === true ||
+                micNode.getAttribute("aria-disabled") === "true" ||
+                isDisabledClass(mCls);
+              break;
+            }
+          }
+          if ((!m.isPlaying || m.paused || m.ended) && !micDisabled) {
             break;
           }
-          await sleep(250);
+          await sleep(200);
         }
         triedSpeechTexts.add(choice.text.toLowerCase());
         turnSpeechAttempts++;
@@ -5396,8 +5538,23 @@
         if (p) stimulusPrompt = cleanText(p);
       }
 
-      const isEmail = /email|boss|colleague|client|manager|write to|meeting/i.test(stimulusPrompt + " " + bullets.join(" "));
+      const combinedPrompt = stimulusPrompt + " " + bullets.join(" ");
+      const isEmail = /email|boss|colleague|client|manager|write to|meeting/i.test(combinedPrompt);
       if (isEmail) {
+        let greeting = "Dear Sir or Madam,";
+        const nameMatch = combinedPrompt.match(
+          /\b(?:email|write|reply|respond|message)\s+(?:an\s+email\s+)?to\s+((?:Mr\.?|Ms\.?|Mrs\.?|Dr\.?)\s+[A-Z][a-z]+|[A-Z][a-z]+)\b/
+        );
+        if (nameMatch && nameMatch[1]) {
+          greeting = `Dear ${nameMatch[1].trim()},`;
+        } else if (/\bcolleague|coworker|teammate\b/i.test(combinedPrompt)) {
+          greeting = "Dear Colleague,";
+        } else if (/\bmanager|boss|supervisor|director\b/i.test(combinedPrompt)) {
+          greeting = "Dear Manager,";
+        } else if (/\bteam\b/i.test(combinedPrompt)) {
+          greeting = "Dear Team,";
+        }
+
         const bodySentences = [];
         if (bullets.length > 0) {
           bullets.slice(0, 4).forEach((b, idx) => {
@@ -5417,7 +5574,7 @@
         }
 
         essayText = [
-          "Dear Ms. Ross,",
+          greeting,
           "",
           "I hope this message finds you well. I am writing to provide a comprehensive update and discuss several important matters regarding our ongoing initiatives.",
           "",
@@ -5426,8 +5583,8 @@
           "",
           "Thank you very much for your time, consideration, and continued support. I look forward to hearing your perspective and receiving your feedback soon.",
           "",
-          "Sincerely,",
-          "Chris Smith"
+          "Best regards,",
+          "Alex"
         ].join("\n");
       } else {
         essayText = [
@@ -5607,8 +5764,7 @@
       const seqWaitStart = Date.now();
       while (Date.now() - seqWaitStart < 1800) {
         await sleep(50);
-        const curSt = inspectState();
-        if (curSt.canProceed && !isCheckOrSubmitButton(curSt)) break;
+        if (probeFastStatus(docs).canAdvance) break;
         const poolNow = Array.from(unorderedList.querySelectorAll("button.item, button")).filter(isVisible);
         if (
           poolNow.length > 0 &&
@@ -5706,8 +5862,7 @@
           const w0 = Date.now();
           while (Date.now() - w0 < 1800) {
             await sleep(45);
-            const cur = inspectState();
-            if (cur.canProceed && !isCheckOrSubmitButton(cur)) {
+            if (probeFastStatus(docs).canAdvance) {
               return { success: true, message: `Auto-sequenced sentence in ${rounds} round(s)`, rounds };
             }
             if (getPoolBtns().length > 0) break;
@@ -5726,11 +5881,12 @@
         const key = norm(text);
         const isTerminalPunct = /[.?!…]+["'”’)]*$/.test(text);
         const isCapNonEnd = /^[A-Z]/.test(text) && !isTerminalPunct;
+        const isFirstPerson = /^I(?:'[a-z]+)?$/.test(text);
         const alreadyTried = triedAtPos.has(key);
         let rank = 0;
         if (alreadyTried) rank += 100;
-        if (pos === 0 && isCapNonEnd) rank -= 20;
-        if (pool.length > 1 && isTerminalPunct) rank += 10;
+        if (pos === 0 && isCapNonEnd) rank -= isFirstPerson ? 10 : 20;
+        if (pool.length > 1 && isTerminalPunct) rank += 15;
         return { text, key, isTerminalPunct, rank, idx };
       });
       scored.sort((a, b) => a.rank - b.rank || a.idx - b.idx);
@@ -5791,8 +5947,7 @@
       const wStart = Date.now();
       while (Date.now() - wStart < 1800) {
         await sleep(45);
-        const curSt = inspectState();
-        if (curSt.canProceed && !isCheckOrSubmitButton(curSt)) {
+        if (probeFastStatus(docs).canAdvance) {
           return { success: true, message: `Auto-sequenced sentence in ${rounds} round(s)`, rounds };
         }
         const nowPool = getPoolBtns();

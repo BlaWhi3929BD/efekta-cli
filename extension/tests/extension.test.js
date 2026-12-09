@@ -2866,3 +2866,109 @@ test("Stage 4 regressions: cross-frame Progress Test _tabUrl, lesson_completed w
   assert.equal(batchRes.needsAgent, true);
   assert.ok(Array.isArray(batchRes.steps) && batchRes.steps.length > 0);
 });
+
+test("Stage 5 optimizations: single-pass gap peeking on next, irregular word-family table solver, and dynamic essay greeting", async () => {
+  // 1. executeAutoNext landing on selection_gaps peeks each gap ONCE (not twice!)
+  const hPeek = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  let gap1Clicks = 0;
+  let drawerOpen = false;
+  let drawerEl = null;
+
+  const renderSelectionGaps = () => {
+    hPeek.doc.body.children = [];
+    hPeek.doc.body.childNodes = [];
+    const task = new hPeek.FakeElement("ef-selection-gap-task");
+    const gap1 = new hPeek.FakeElement("button", {
+      className: "selection-gap-button",
+      text: "",
+      onclick() {
+        gap1Clicks++;
+        if (drawerOpen) {
+          drawerOpen = false;
+          if (drawerEl) drawerEl.remove();
+          drawerEl = null;
+        } else {
+          drawerOpen = true;
+          drawerEl = new hPeek.FakeElement("div", { className: "drawer-options" });
+          drawerEl.appendChild(new hPeek.FakeElement("div", { className: "drawer-option", text: "alpha" }));
+          drawerEl.appendChild(new hPeek.FakeElement("div", { className: "drawer-option", text: "beta" }));
+          hPeek.doc.body.appendChild(drawerEl);
+        }
+      }
+    });
+    task.appendChild(gap1);
+    hPeek.doc.body.appendChild(task);
+    hPeek.doc.body.appendChild(new hPeek.FakeElement("button", { className: "next-task-button", text: "Next", disabled: true }));
+  };
+
+  hPeek.doc.body.appendChild(
+    new hPeek.FakeElement("button", {
+      className: "next-task-button",
+      text: "Next",
+      onclick() {
+        renderSelectionGaps();
+      }
+    })
+  );
+  const nextGapRes = await hPeek.dispatchCommand({ action: "next" });
+  assert.equal(nextGapRes.success, true);
+  assert.equal(nextGapRes.data.exerciseType, "selection_gaps");
+  assert.deepEqual(Array.from(nextGapRes.data.agentHint.options), ["opt-1: alpha", "opt-2: beta"]);
+  assert.equal(gap1Clicks, 2, "single peek should click gap once to open and once to close (2 clicks, not 4)");
+
+  // 2. solveFillInTheBlanks solves irregular word-family pairs (choose->choice, explain->explanation, maintain->maintenance)
+  const hWord = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const tbl = new hWord.FakeElement("table");
+  const nextWord = new hWord.FakeElement("button", { className: "next-task-button", text: "Next", disabled: true });
+  let solvedWords = 0;
+  const pairs = [
+    ["choose", "choice"],
+    ["explain", "explanation"],
+    ["maintain", "maintenance"]
+  ];
+  for (const [given, expected] of pairs) {
+    const tr = new hWord.FakeElement("tr");
+    tr.appendChild(new hWord.FakeElement("td", { text: given }));
+    const td = new hWord.FakeElement("td");
+    const gap = new hWord.FakeElement("ef-gapfill-item");
+    const inp = new hWord.FakeElement("input", { attrs: { type: "text" }, value: "" });
+    const btn = new hWord.FakeElement("button", {
+      className: "typing-status",
+      text: "Check",
+      onclick() {
+        if ((inp.value || "").toLowerCase() === expected) {
+          inp.remove();
+          btn.remove();
+          td.appendText(expected);
+          solvedWords++;
+          if (solvedWords === pairs.length) nextWord.disabled = false;
+        }
+      }
+    });
+    gap.appendChild(inp);
+    gap.appendChild(btn);
+    td.appendChild(gap);
+    tr.appendChild(td);
+    tbl.appendChild(tr);
+  }
+  hWord.doc.body.appendChild(tbl);
+  hWord.doc.body.appendChild(nextWord);
+  const wordRes = await hWord.dispatchCommand({ action: "solve_gaps" });
+  assert.equal(wordRes.success, true);
+  assert.equal(solvedWords, pairs.length);
+  assert.equal(nextWord.disabled, false);
+
+  // 3. executeEssay("auto") extracts dynamic recipient from prompt instead of hardcoding Ms. Ross
+  const hEssay = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const stim = new hEssay.FakeElement("ef-stimulus");
+  stim.appendChild(new hEssay.FakeElement("p", { text: "Write an email to Dr. Patel confirming the quarterly review." }));
+  const ta = new hEssay.FakeElement("textarea", { value: "" });
+  const subBtn = new hEssay.FakeElement("button", { className: "next-task-button", text: "Submit" });
+  hEssay.doc.body.appendChild(stim);
+  hEssay.doc.body.appendChild(ta);
+  hEssay.doc.body.appendChild(subBtn);
+  const essayRes = await hEssay.dispatchCommand({ action: "essay", target: "auto" });
+  assert.equal(essayRes.success, true);
+  assert.match(ta.value, /^Dear Dr\. Patel,/);
+  assert.equal(ta.value.includes("Ms. Ross"), false);
+});
