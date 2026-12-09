@@ -7,7 +7,6 @@
     "tabs",
     "activeTab",
     "scripting",
-    "storage",
     "alarms",
     "webNavigation"
   ],
@@ -15,7 +14,7 @@
     "https://*.efekta.com/*",
     "https://*.ef.com/*",
     "https://*.efcdn.com/*",
-    "http://127.0.0.1/*"
+    "http://127.0.0.1:8765/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'self' ws://127.0.0.1:8765 http://127.0.0.1:8765 https://*"
@@ -27,6 +26,7 @@
   "content_scripts": [
     {
       "matches": [
+        "https://study.better.efekta.com/*",
         "https://*.study.better.efekta.com/*"
       ],
       "exclude_matches": [
@@ -40,6 +40,7 @@
     {
       "matches": [
         "https://learn.better.efekta.com/*",
+        "https://study.better.efekta.com/*",
         "https://*.study.better.efekta.com/*"
       ],
       "exclude_matches": [
@@ -54,6 +55,7 @@
     {
       "resources": ["injected.js"],
       "matches": [
+        "https://study.better.efekta.com/*",
         "https://*.study.better.efekta.com/*"
       ]
     }

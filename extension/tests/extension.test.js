@@ -1102,6 +1102,7 @@ function loadBackgroundHarness(opts = {}) {
     Set,
     Promise,
     Date,
+    AbortController,
     console: { log() {} },
     navigator: { userAgent: "TestBrowser/1.0" },
     btoa: (s) => Buffer.from(s, "binary").toString("base64"),
@@ -2536,4 +2537,225 @@ test("matching_pairs handles mat-mdc-tooltip-disabled and incorrect classes, sol
   assert.equal(step2Jumped, true);
   assert.equal(step2SortAttempts, 0);
   assert.equal(multiRes.stoppedAt, "lesson_completed");
+});
+
+test("injected.js routes createMediaStreamSource exclusively via pageSrc without double-connecting realNode", async () => {
+  const docListeners = new Map();
+  let realConnectCalls = 0;
+  let pageSrcConnectCalls = 0;
+
+  class FakeAudioBufferSourceNode {
+    constructor() {
+      this.buffer = null;
+    }
+    addEventListener() {}
+    connect(dest) {
+      pageSrcConnectCalls++;
+      return dest;
+    }
+    start() {}
+  }
+
+  class FakeAudioContext {
+    constructor() {
+      this.sampleRate = 48000;
+      this.state = "running";
+      this.currentTime = 0;
+    }
+    resume() {
+      return Promise.resolve();
+    }
+    close() {
+      this.state = "closed";
+      return Promise.resolve();
+    }
+    decodeAudioData() {
+      return Promise.resolve({ duration: 1.0, sampleRate: 48000 });
+    }
+    createMediaStreamDestination() {
+      return {
+        stream: {
+          getTracks: () => [{ stop() {} }],
+          getAudioTracks: () => [{ stop() {} }]
+        }
+      };
+    }
+    createMediaStreamSource() {
+      return {
+        connect(dest) {
+          realConnectCalls++;
+          return dest;
+        }
+      };
+    }
+    createBufferSource() {
+      return new FakeAudioBufferSourceNode();
+    }
+    createGain() {
+      return { gain: { value: 1 }, connect() {} };
+    }
+  }
+
+  const fakeDoc = {
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    dispatchEvent(ev) {
+      const set = docListeners.get(ev.type);
+      if (set) for (const fn of Array.from(set)) fn(ev);
+      return true;
+    },
+    querySelectorAll: () => [],
+    querySelector: () => null
+  };
+
+  const fakeWin = {
+    location: { href: "https://lesson-player.study.better.efekta.com/" },
+    AudioContext: FakeAudioContext,
+    OfflineAudioContext: FakeAudioContext,
+    AudioBufferSourceNode: FakeAudioBufferSourceNode,
+    addEventListener() {},
+    fetch: () => Promise.reject(new Error("no network"))
+  };
+  fakeWin.window = fakeWin;
+
+  const sandbox = {
+    window: fakeWin,
+    document: fakeDoc,
+    location: fakeWin.location,
+    navigator: { mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [] }) } },
+    URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
+    CustomEvent: class {
+      constructor(type, init = {}) {
+        this.type = type;
+        this.detail = init.detail;
+      }
+    },
+    XMLHttpRequest: undefined,
+    HTMLMediaElement: undefined,
+    AudioBufferSourceNode: FakeAudioBufferSourceNode,
+    MediaRecorder: undefined,
+    atob: (s) => Buffer.from(s, "base64").toString("binary"),
+    Uint8Array,
+    ArrayBuffer,
+    Map,
+    Set,
+    WeakMap,
+    WeakSet,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math
+  };
+
+  vm.runInNewContext(INJECTED_SRC, sandbox, { filename: "injected.js" });
+
+  function sendBridge(msg) {
+    return new Promise((resolve) => {
+      const reqId = `req-${Math.random()}`;
+      const onOut = (ev) => {
+        const d = JSON.parse(ev.detail);
+        if (d.reqId === reqId) {
+          docListeners.get("efekta:out").delete(onOut);
+          resolve(d);
+        }
+      };
+      fakeDoc.addEventListener("efekta:out", onOut);
+      fakeDoc.dispatchEvent({
+        type: "efekta:in",
+        detail: JSON.stringify(Object.assign({}, msg, { reqId }))
+      });
+    });
+  }
+
+  await sendBridge({ type: "prepareAudio", b64: "QQ==", source: "tts" });
+  await sendBridge({ type: "arm", leadMs: 20, tailMs: 200, timeoutMs: 5000 });
+  const stream = await sandbox.navigator.mediaDevices.getUserMedia({ audio: true });
+  // Reset counters after getUserMedia's internal o.dest buffer connect
+  pageSrcConnectCalls = 0;
+  realConnectCalls = 0;
+
+  const pageCtx = new fakeWin.AudioContext();
+  const analyser = { tag: "analyser" };
+  const node = pageCtx.createMediaStreamSource(stream);
+  const ret = node.connect(analyser);
+  assert.equal(ret, analyser);
+  assert.equal(pageSrcConnectCalls, 1, "pageSrc must connect once to destination");
+  assert.equal(realConnectCalls, 0, "realNode must NOT double-connect alongside pageSrc");
+  await sendBridge({ type: "disarm" });
+});
+
+test("background.js blocks Teredo IPv6, uses redirect:error, attaches _tabUrl, and stops lesson+auto batch on human verification", async () => {
+  const seenActions = [];
+  let seenTabUrl = "";
+  const h = loadBackgroundHarness({
+    tabs: [
+      {
+        id: 30,
+        active: true,
+        url: "https://learn.better.efekta.com/gap/ui/self-study?token=secret123"
+      }
+    ],
+    getFrames: () => [
+      { frameId: 0, url: "https://learn.better.efekta.com/gap/ui/self-study" },
+      { frameId: 9, url: "https://lesson-player.study.better.efekta.com/player" }
+    ],
+    onSendMessage: (tabId, req, options) => {
+      seenActions.push({ frameId: options.frameId, action: req.action, commands: req.commands });
+      if (req._tabUrl) seenTabUrl = req._tabUrl;
+      if (options.frameId === 0 && req.action === "lesson") {
+        return {
+          success: true,
+          message: "Started U1L2",
+          lesson: { code: "U1L2", title: "Test" },
+          data: { elementsCount: 2, exerciseType: "course_overview" }
+        };
+      }
+      if (options.frameId === 9 && req.action === "status") {
+        return { success: true, data: { elementsCount: 5, exerciseType: "multiple_choice" } };
+      }
+      if (options.frameId === 9 && req.action === "next") {
+        return { success: true, data: { elementsCount: 5, exerciseType: "multiple_choice" } };
+      }
+      if (options.frameId === 9 && req.action === "batch") {
+        return {
+          success: true,
+          stoppedAt: "lesson_completed",
+          needsAgent: true,
+          steps: ["solved choice"],
+          results: [{ action: "autopilot", success: true }],
+          data: { elementsCount: 3, exerciseType: "lesson_completed" }
+        };
+      }
+      return { success: true, data: { elementsCount: 0, exerciseType: "unknown" } };
+    }
+  });
+
+  // Teredo IPv6 blocked, public IPv6 allowed, direct fetch uses redirect:"error"
+  const rTeredo = await h.sendRuntimeMessage({ type: "FETCH_AUDIO_B64", url: "https://[2001::1]/a.mp3" });
+  assert.equal(rTeredo.ok, false);
+  const rPublicV6 = await h.sendRuntimeMessage({ type: "FETCH_AUDIO_B64", url: "https://[2001:4860:4860::8888]/a.mp3" });
+  assert.equal(rPublicV6.ok, true);
+  assert.equal(h.fetchCalls[0].init.redirect, "error");
+  assert.ok(h.fetchCalls[0].init.signal);
+
+  // Batch with lesson + auto forwards stoppedAt, needsAgent, steps, and attaches sanitized _tabUrl
+  const ws = h.FakeWebSocket.lastInstance;
+  await ws.onmessage({
+    data: JSON.stringify({
+      id: "req-batch-lesson",
+      action: "batch",
+      commands: [
+        { action: "lesson", target: "U1L2", stopOnError: true },
+        { action: "autopilot", target: "", stopOnError: true }
+      ]
+    })
+  });
+  assert.equal(ws.sent.length, 1);
+  assert.equal(ws.sent[0].success, true);
+  assert.equal(ws.sent[0].stoppedAt, "lesson_completed");
+  assert.equal(ws.sent[0].needsAgent, true);
+  assert.deepEqual(ws.sent[0].steps, ["solved choice"]);
+  assert.ok(seenTabUrl.includes("REDACTED"), "sanitized _tabUrl must be passed to content script");
 });

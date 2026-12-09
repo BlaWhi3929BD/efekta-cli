@@ -208,8 +208,13 @@ function isPrivateOrBlockedHost(host) {
     }
     return false;
   }
-  // Reject raw IPv6 literals for local/private/special ranges (or all non-global prefixes)
+  // Reject raw IPv6 literals for local/private/special ranges (including Teredo 2001::/23)
   if (h.includes(":")) {
+    const m2001 = h.match(/^2001:([0-9a-f]{0,4}):/i);
+    if (m2001) {
+      const secondGroup = m2001[1] ? parseInt(m2001[1], 16) : 0;
+      if (secondGroup <= 0x01ff) return true;
+    }
     if (
       h === "::" ||
       h === "::1" ||
@@ -512,9 +517,28 @@ async function ensureSelfStudyFromLessonView(tab) {
   return await chrome.tabs.get(tab.id);
 }
 
-async function sendMessageToTopFrame(tabId, req) {
+async function fetchWithTimeout(url, init = {}, timeoutMs = 8000) {
+  if (typeof AbortController !== "function") {
+    return await fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, Object.assign({}, init, { signal: controller.signal }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function attachTabContext(req, tabUrl) {
+  if (!req || typeof req !== "object" || !tabUrl) return req;
+  return Object.assign({}, req, { _tabUrl: sanitizeUrl(tabUrl) });
+}
+
+async function sendMessageToTopFrame(tabId, req, tabUrl = "") {
+  const payload = attachTabContext(req, tabUrl);
   for (let pass = 0; pass < 2; pass++) {
-    const res = await sendMsg(tabId, req, { frameId: 0 });
+    const res = await sendMsg(tabId, payload, { frameId: 0 });
     if (res && !res.transportError && !isTransportError(res.error)) {
       tabActiveFrames.delete(tabId);
       return res;
@@ -530,7 +554,8 @@ async function sendMessageToTopFrame(tabId, req) {
 }
 
 // Send command to content script with automatic iframe discovery, active-frame routing, and auto-reinject
-async function sendMessageToTabWithRetry(tabId, req) {
+async function sendMessageToTabWithRetry(tabId, req, tabUrl = "") {
+  const payload = attachTabContext(req, tabUrl);
   for (let pass = 0; pass < 2; pass++) {
     const candidateFrames = await getCandidateFrames(tabId);
     let lastAppFailure = null;
@@ -539,7 +564,7 @@ async function sendMessageToTabWithRetry(tabId, req) {
     let retryAfterInject = false;
 
     for (const fId of candidateFrames) {
-      const res = await sendMsg(tabId, req, { frameId: fId });
+      const res = await sendMsg(tabId, payload, { frameId: fId });
       if (res && res.success) {
         // If top frame (frame 0) responded but has 0 elements or 0 spoken phrases while child frames exist, prefer child frames!
         const isEmptyFrame =
@@ -784,14 +809,18 @@ function connectDaemon() {
             };
           }
           if (lessonQuery === "resume") {
-            return await sendMessageToTabWithRetry(tab.id, { action: "lesson", target: "resume" });
+            return await sendMessageToTabWithRetry(tab.id, { action: "lesson", target: "resume" }, tab.url);
           }
 
-          await ensureSelfStudyFromLessonView(tab);
-          const lResp = await sendMessageToTopFrame(tab.id, {
-            action: "lesson",
-            target: lessonTarget || "next"
-          });
+          const latestTab = await ensureSelfStudyFromLessonView(tab);
+          const lResp = await sendMessageToTopFrame(
+            tab.id,
+            {
+              action: "lesson",
+              target: lessonTarget || "next"
+            },
+            (latestTab && latestTab.url) || tab.url
+          );
           if (
             lResp &&
             lResp.success &&
@@ -820,20 +849,33 @@ function connectDaemon() {
               }
               await new Promise((r) => setTimeout(r, 300));
             }
+            let currentTabUrl = tab.url;
+            try {
+              const curTab = await chrome.tabs.get(tab.id);
+              if (curTab && curTab.url) currentTabUrl = curTab.url;
+            } catch (_) {}
             if (playerFrameId !== null) {
               await ensureContentScriptInjected(tab.id);
               let readyState = null;
               const readyEnd = Date.now() + 5000;
               while (Date.now() < readyEnd) {
                 await new Promise((r) => setTimeout(r, 250));
-                const stRes = await sendMsg(tab.id, { action: "status" }, { frameId: playerFrameId });
+                const stRes = await sendMsg(
+                  tab.id,
+                  attachTabContext({ action: "status" }, currentTabUrl),
+                  { frameId: playerFrameId }
+                );
                 if (stRes && stRes.success && stRes.data && stRes.data.elementsCount > 0) {
                   tabActiveFrames.set(tab.id, playerFrameId);
                   readyState = stRes.data;
                   break;
                 }
               }
-              const playerRes = await sendMessageToTabWithRetry(tab.id, { action: "next", amount: 4 });
+              const playerRes = await sendMessageToTabWithRetry(
+                tab.id,
+                { action: "next", amount: 4 },
+                currentTabUrl
+              );
               if (playerRes && playerRes.data && (playerRes.data.elementsCount > 0 || !readyState)) {
                 lResp.data = playerRes.data;
                 lResp.autoAdvance = playerRes;
@@ -844,6 +886,8 @@ function connectDaemon() {
             } else if (authGatewaySeen) {
               const authUrl = await detectAuthGatewayOnlyFrame(tab.id);
               const hv = buildHumanVerificationResponse(authUrl || "https://catalyst-enter.better.efekta.com/");
+              lResp.stoppedAt = "human_verification_required";
+              lResp.needsAgent = true;
               lResp.message =
                 (lResp.message || "Started lesson") +
                 " (human verification required in browser)";
@@ -853,44 +897,105 @@ function connectDaemon() {
           return lResp;
         };
 
+        const isCrossFrameLessonSub = (sub) =>
+          sub &&
+          String(sub.action || "").toLowerCase() === "lesson" &&
+          String(sub.target || "").trim().toLowerCase() !== "resume";
+
         let response;
         if (action === "lesson") {
           response = await runLessonAndBootstrapPlayer(req.target || req.text || "next");
         } else if (
           action === "batch" &&
           Array.isArray(req.commands) &&
-          req.commands.length > 0 &&
-          String(req.commands[0].action || "").toLowerCase() === "lesson" &&
-          String(req.commands[0].target || "").trim().toLowerCase() !== "resume"
+          req.commands.some(isCrossFrameLessonSub)
         ) {
-          const firstSub = req.commands[0];
-          const lessonRes = await runLessonAndBootstrapPlayer(firstSub.target || firstSub.text || "next");
-          const restCmds = req.commands.slice(1);
-          if (!lessonRes || !lessonRes.success || restCmds.length === 0) {
-            response = {
-              success: !!(lessonRes && lessonRes.success),
-              message: "Executed 1 batch commands",
-              error: lessonRes && !lessonRes.success ? lessonRes.error : undefined,
-              results: [{ action: "lesson", target: firstSub.target, ...lessonRes }],
-              data: lessonRes ? lessonRes.data : undefined
-            };
-          } else {
-            const tailRes = await sendMessageToTabWithRetry(tab.id, {
-              action: "batch",
-              commands: restCmds
-            });
-            const tailResults = Array.isArray(tailRes && tailRes.results) ? tailRes.results : [];
-            const combinedResults = [{ action: "lesson", target: firstSub.target, ...lessonRes }, ...tailResults];
-            response = {
-              success: !!(tailRes && tailRes.success),
-              message: `Executed ${combinedResults.length} batch commands`,
-              error: tailRes && !tailRes.success ? tailRes.error : undefined,
-              results: combinedResults,
-              data: (tailRes && tailRes.data) || lessonRes.data
-            };
+          const combinedResults = [];
+          let lastData;
+          let lastError;
+          let allOk = true;
+          let stoppedAt;
+          let needsAgent;
+          let steps;
+
+          let idx = 0;
+          while (idx < req.commands.length) {
+            const sub = req.commands[idx];
+            if (isCrossFrameLessonSub(sub)) {
+              const lessonRes = await runLessonAndBootstrapPlayer(sub.target || sub.text || "next");
+              combinedResults.push({ action: "lesson", target: sub.target, ...lessonRes });
+              if (lessonRes && lessonRes.data) lastData = lessonRes.data;
+              if (lessonRes && lessonRes.stoppedAt) stoppedAt = lessonRes.stoppedAt;
+              if (lessonRes && typeof lessonRes.needsAgent === "boolean") needsAgent = lessonRes.needsAgent;
+              if (!lessonRes || !lessonRes.success) {
+                allOk = false;
+                lastError = (lessonRes && lessonRes.error) || "Lesson navigation failed";
+                if (sub.stopOnError !== false) break;
+              }
+              if (
+                (lessonRes && lessonRes.stoppedAt === "human_verification_required") ||
+                (lessonRes && lessonRes.data && lessonRes.data.exerciseType === "human_verification_required")
+              ) {
+                stoppedAt = "human_verification_required";
+                needsAgent = true;
+                break;
+              }
+              idx++;
+              continue;
+            }
+
+            const chunk = [];
+            while (idx < req.commands.length && !isCrossFrameLessonSub(req.commands[idx])) {
+              chunk.push(req.commands[idx]);
+              idx++;
+            }
+            let curTabUrl = tab.url;
+            try {
+              const tNow = await chrome.tabs.get(tab.id);
+              if (tNow && tNow.url) curTabUrl = tNow.url;
+            } catch (_) {}
+            const segRes = await sendMessageToTabWithRetry(
+              tab.id,
+              { action: "batch", commands: chunk },
+              curTabUrl
+            );
+            const segResults = Array.isArray(segRes && segRes.results) ? segRes.results : [];
+            if (segResults.length > 0) {
+              combinedResults.push(...segResults);
+            } else if (segRes) {
+              combinedResults.push(segRes);
+            }
+            if (segRes && segRes.data) lastData = segRes.data;
+            if (segRes && segRes.stoppedAt) stoppedAt = segRes.stoppedAt;
+            if (segRes && typeof segRes.needsAgent === "boolean") needsAgent = segRes.needsAgent;
+            if (segRes && Array.isArray(segRes.steps) && segRes.steps.length > 0) steps = segRes.steps;
+            if (!segRes || !segRes.success) {
+              allOk = false;
+              lastError = (segRes && segRes.error) || "Batch command failed";
+              break;
+            }
+            if (
+              stoppedAt === "human_verification_required" ||
+              (lastData && lastData.exerciseType === "human_verification_required")
+            ) {
+              stoppedAt = "human_verification_required";
+              needsAgent = true;
+              break;
+            }
           }
+
+          response = {
+            success: allOk,
+            message: `Executed ${combinedResults.length} batch commands`,
+            error: allOk ? undefined : lastError,
+            ...(stoppedAt ? { stoppedAt } : {}),
+            ...(typeof needsAgent === "boolean" ? { needsAgent } : {}),
+            ...(steps ? { steps } : {}),
+            results: combinedResults,
+            data: lastData
+          };
         } else {
-          response = await sendMessageToTabWithRetry(tab.id, req);
+          response = await sendMessageToTabWithRetry(tab.id, req, tab.url);
         }
         safeWsSend(socket, {
           id: reqId,
@@ -1038,7 +1143,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     (async () => {
       try {
-        const resp = await fetch(msg.url, { credentials: "omit", redirect: "follow" });
+        // Use redirect: "error" so the browser never blindly follows a redirect to a private/loopback IP.
+        // Redirecting CDN URLs fall through to the Go daemon proxy, which validates every hop with IP pinning.
+        const resp = await fetchWithTimeout(
+          msg.url,
+          { credentials: "omit", redirect: "error" },
+          8000
+        );
         if (!resp.ok) {
           sendResponse({ ok: false, error: `HTTP ${resp.status}` });
           return;
@@ -1074,16 +1185,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           mime: contentType || "audio/mpeg"
         });
       } catch (e) {
-        // Fallback through local Go daemon proxy
+        // Fallback through local Go daemon proxy (validates redirect hops + pins public IPs)
         try {
-          const dResp = await fetch(DAEMON_TTS_URL, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Efekta-Client": "efekta-cli"
+          const dResp = await fetchWithTimeout(
+            DAEMON_TTS_URL,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Efekta-Client": "efekta-cli"
+              },
+              body: JSON.stringify({ url: msg.url })
             },
-            body: JSON.stringify({ url: msg.url })
-          });
+            10000
+          );
           const data = await dResp.json();
           if (data && data.success && data.audioBase64) {
             sendResponse({ ok: true, b64: data.audioBase64, mime: data.mime || "audio/mpeg" });
@@ -1100,17 +1215,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && msg.type === "SYNTH_TTS_B64" && msg.text) {
     (async () => {
       try {
-        const resp = await fetch(DAEMON_TTS_URL, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Efekta-Client": "efekta-cli"
+        const resp = await fetchWithTimeout(
+          DAEMON_TTS_URL,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Efekta-Client": "efekta-cli"
+            },
+            body: JSON.stringify({
+              text: msg.text,
+              lang: msg.lang || "en"
+            })
           },
-          body: JSON.stringify({
-            text: msg.text,
-            lang: msg.lang || "en"
-          })
-        });
+          20000
+        );
         const data = await resp.json();
         if (data && data.success && data.audioBase64) {
           sendResponse({

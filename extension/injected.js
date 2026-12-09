@@ -49,7 +49,6 @@
   // 1. Reference audio capture
   // ------------------------------------------------------------------------------------------
   const clipBytes = new Map(); // absolute url -> { bytes, mime, ts }
-  const bufferBytes = new WeakMap(); // AudioBuffer -> encoded bytes it was decoded from
   const ownNodes = new WeakSet(); // our own AudioBufferSourceNodes (excluded from capture)
   const ownStreams = new WeakSet(); // our own injected MediaStreams
   let lastAudioPlayback = null; // { ts, kind: "buffer" | "media", url, buffer, durationMs, endedAt, tag }
@@ -141,18 +140,21 @@
           });
         }
         const xhr = this;
-        xhr.addEventListener("load", function () {
-          try {
-            const rt = xhr.responseType;
-            if (rt !== "arraybuffer" && rt !== "blob") return;
-            if (!(xhr.status >= 200 && xhr.status < 300) || !xhr.response) return;
-            const ct = xhr.getResponseHeader("content-type") || "";
-            const u = xhr.responseURL || xhr.__efkUrl;
-            if (!isAudioLike(u, ct)) return;
-            if (rt === "arraybuffer") rememberBytes(u, xhr.response.slice(0), ct);
-            else xhr.response.arrayBuffer().then((b) => rememberBytes(u, b, ct), () => {});
-          } catch (_) {}
-        });
+        if (!xhr.__efkLoadBound) {
+          xhr.__efkLoadBound = true;
+          xhr.addEventListener("load", function () {
+            try {
+              const rt = xhr.responseType;
+              if (rt !== "arraybuffer" && rt !== "blob") return;
+              if (!(xhr.status >= 200 && xhr.status < 300) || !xhr.response) return;
+              const ct = xhr.getResponseHeader("content-type") || "";
+              const u = xhr.responseURL || xhr.__efkUrl;
+              if (!isAudioLike(u, ct)) return;
+              if (rt === "arraybuffer") rememberBytes(u, xhr.response.slice(0), ct);
+              else xhr.response.arrayBuffer().then((b) => rememberBytes(u, b, ct), () => {});
+            } catch (_) {}
+          });
+        }
       } catch (_) {}
       return origSend.apply(this, arguments);
     };
@@ -196,35 +198,6 @@
       };
     }
   } catch (_) {}
-
-  // decodeAudioData: remember which encoded bytes produced which AudioBuffer
-  if (origDecode) {
-    try {
-      BaseCtx.prototype.decodeAudioData = function (data, success, failure) {
-        let copy = null;
-        try {
-          if (data && data.byteLength && data.byteLength <= MAX_CLIP_BYTES) copy = data.slice(0);
-        } catch (_) {}
-        const link = (buf) => {
-          try {
-            if (buf && copy) bufferBytes.set(buf, copy);
-          } catch (_) {}
-        };
-        const wrappedSuccess =
-          typeof success === "function"
-            ? function (buf) {
-                link(buf);
-                return success.apply(this, arguments);
-              }
-            : success;
-        const pr = origDecode.call(this, data, wrappedSuccess, failure);
-        try {
-          if (pr && typeof pr.then === "function") pr.then(link, () => {});
-        } catch (_) {}
-        return pr;
-      };
-    } catch (_) {}
-  }
 
   // Web Audio playback (AudioBufferSourceNode.start)
   try {
@@ -473,8 +446,7 @@
       trigger: "",
       stoppedByPage: false,
       stoppedAt: 0,
-      closed: false,
-      realHold: null
+      closed: false
     };
     ownStreams.add(out.stream);
     try {
@@ -512,7 +484,8 @@
     for (const o of s.outputs) {
       try {
         if (o.ctx.state !== "running") {
-          await Promise.race([o.ctx.resume(), sleep(200)]);
+          const resumeP = Promise.resolve(o.ctx.resume()).catch(() => {});
+          await Promise.race([resumeP, sleep(200)]);
         }
       } catch (_) {}
     }
@@ -575,15 +548,6 @@
       }
     }
     s.closed = true;
-    if (s.audioEl) {
-      try {
-        s.audioEl.pause();
-        s.audioEl.src = "";
-      } catch (_) {}
-    }
-    if (s.blobUrl) {
-      try { URL.revokeObjectURL(s.blobUrl); } catch (_) {}
-    }
     for (const o of s.outputs) {
       allCreatedCtxs.delete(o.ctx);
       try {
@@ -596,12 +560,6 @@
       try {
         if (o.ctx.state !== "closed") o.ctx.close();
       } catch (_) {}
-    }
-    if (s.realHold) {
-      try {
-        s.realHold.getTracks().forEach((t) => t.stop());
-      } catch (_) {}
-      s.realHold = null;
     }
     note("inj-closed", { id: s.id });
   }
@@ -709,9 +667,12 @@
               const origConnect = realNode.connect.bind(realNode);
               realNode.connect = function (dest, ...rest) {
                 try {
-                  pageSrc.connect(dest);
-                } catch (_) {}
-                return origConnect(dest, ...rest);
+                  // Route exclusively through pageSrc so the page's AudioContext receives a single clean
+                  // signal without phase-shifted doubling from realNode's cross-context MediaStream.
+                  return pageSrc.connect(dest, ...rest);
+                } catch (_) {
+                  return origConnect(dest, ...rest);
+                }
               };
               const leadMs = Math.max(0, Number(s.leadMs) || 150);
               pageSrc.start(this.currentTime + leadMs / 1000);
