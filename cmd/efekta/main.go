@@ -289,6 +289,7 @@ FLAGS:
   --json                       Output machine-readable JSON (recommended for AI agents)
   -c, --compact                Strip raw elements list from JSON (keeps agentHint & context, saves 80% tokens)
   -o, --output <path>          File output path (for screen)
+  --                           Stop flag parsing (treat following arguments literally)
 
 TURBO EXAMPLES:
   efekta next --json -c

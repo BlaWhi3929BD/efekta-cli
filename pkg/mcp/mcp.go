@@ -155,7 +155,7 @@ func getToolDefinitions() []map[string]interface{} {
 	return []map[string]interface{}{
 		{
 			"name":        "efekta_status",
-			"description": "Inspect the current learn.better.efekta.com lesson page. Returns exerciseType (multiple_choice, progress_test_choice, selection_gaps, fill_in_the_blanks, matching_pairs, categorize_columns, order_sentence, order_dialogue, writing_essay, speaking_practice, speaking_avatar, video_stage, passive_screen, lesson_overview, lesson_completed, human_verification_required), prompt, contextText with inline [input-N]/[slot-N] markers, feedback, video status, canProceed flag, and agentHint.",
+			"description": "Inspect the current learn.better.efekta.com lesson page. Returns exerciseType (multiple_choice, progress_test_choice, selection_gaps, fill_in_the_blanks, matching_pairs, categorize_columns, order_sentence, order_dialogue, writing_essay, speaking_practice, speaking_avatar, video_stage, passive_screen, lesson_overview, lesson_completed, course_overview, human_verification_required), prompt, contextText with inline [input-N]/[slot-N] markers, feedback, video status, canProceed flag, and agentHint.",
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{

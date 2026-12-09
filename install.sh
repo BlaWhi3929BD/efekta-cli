@@ -134,7 +134,7 @@ if [[ "$CURRENT_PATH" != *":$TARGET_DIR:"* ]]; then
 
     if [ -n "$SHELL_RC" ]; then
       PATH_LINE='export PATH="$HOME/.local/bin:$PATH"'
-      if ! grep -qs 'HOME/.local/bin' "$SHELL_RC" 2>/dev/null; then
+      if ! grep -qs '\.local/bin' "$SHELL_RC" 2>/dev/null; then
         echo "$PATH_LINE" >> "$SHELL_RC"
         echo -e "✓ Automatically added $TARGET_DIR to ${GREEN}$SHELL_RC${NC}"
         echo -e "  Run: ${GREEN}source $SHELL_RC${NC} (or open a new terminal) to refresh PATH."

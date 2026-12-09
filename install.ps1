@@ -35,6 +35,16 @@ if (-not $goCmd) {
 $goVer = go version
 Write-Host "✓ Found Go: $goVer" -ForegroundColor Green
 
+# Verify minimum Go version (1.23+)
+if ($goVer -match 'go(\d+)\.(\d+)') {
+    $goMajor = [int]$Matches[1]
+    $goMinor = [int]$Matches[2]
+    if (($goMajor -lt 1) -or (($goMajor -eq 1) -and ($goMinor -lt 23))) {
+        Write-Host "Go 1.23+ is required (found go$goMajor.$goMinor). Please upgrade Go from https://go.dev/dl/" -ForegroundColor Red
+        exit 1
+    }
+}
+
 # 2. Build executable
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $scriptDir) { $scriptDir = (Get-Location).Path }
