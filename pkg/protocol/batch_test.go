@@ -133,3 +133,25 @@ func TestParseBatchWaitUnitsEvalAndResponseFields(t *testing.T) {
 		t.Errorf("expected Response to serialize stoppedAt and steps, got %s", s)
 	}
 }
+
+func TestParseBatchPreservesUnknownActionsQuotedSpacesAndRejectsNaNWait(t *testing.T) {
+	subs := ParseBatchString(`clik opt-1; wait nans; wait infs; type "input-1" " hello "; drag "item-1" "slot-1"; next`)
+	if len(subs) != 6 {
+		t.Fatalf("expected 6 subcommands (unknown commands must not be silently dropped), got %d: %+v", len(subs), subs)
+	}
+	if subs[0].Action != "clik" || subs[0].Target != "opt-1" || !subs[0].StopOnError {
+		t.Errorf("expected unknown action clik with StopOnError=true, got %+v", subs[0])
+	}
+	if subs[1].Action != "wait" || subs[1].DelayMs != 0 {
+		t.Errorf("expected wait nans not parsed as numeric sleep, got %+v", subs[1])
+	}
+	if subs[2].Action != "wait" || subs[2].DelayMs != 0 {
+		t.Errorf("expected wait infs not parsed as numeric sleep, got %+v", subs[2])
+	}
+	if subs[3].Action != "type" || subs[3].Target != "input-1" || subs[3].Text != " hello " {
+		t.Errorf("expected type target unwrapped and inner spaces preserved, got %+v", subs[3])
+	}
+	if subs[4].Action != "drag" || subs[4].Source != "item-1" || subs[4].Target != "slot-1" {
+		t.Errorf("expected drag endpoints unwrapped, got %+v", subs[4])
+	}
+}

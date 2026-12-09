@@ -150,3 +150,28 @@ func TestMCPEdgeCasesAndValidation(t *testing.T) {
 		t.Errorf("expected private screenshot permissions (0600), got %o", info.Mode().Perm())
 	}
 }
+
+func TestMCPScreenshotRejectsNonPNGOutputPath(t *testing.T) {
+	called := false
+	mockExec := func(cmd protocol.Command) (*protocol.Response, error) {
+		called = true
+		return &protocol.Response{Success: true}, nil
+	}
+
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"efekta_screenshot","arguments":{"outputPath":"/tmp/evil.sh"}}}` + "\n"
+	var out bytes.Buffer
+	if err := ServeStream(strings.NewReader(input), &out, mockExec); err != nil {
+		t.Fatalf("ServeStream error: %v", err)
+	}
+	if called {
+		t.Fatal("expected invalid screenshot path to fail before calling daemon")
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	res := resp["result"].(map[string]interface{})
+	if res["isError"] != true {
+		t.Fatalf("expected isError=true for non-.png screenshot path, got %s", out.String())
+	}
+}

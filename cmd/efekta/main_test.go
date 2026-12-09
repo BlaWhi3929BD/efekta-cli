@@ -236,3 +236,29 @@ func TestWaitForBrowserConnected(t *testing.T) {
 		t.Fatalf("expected at least 2 polls, got %d", calls)
 	}
 }
+
+func TestDoubleDashStopsFlagParsingAndCompactFilter(t *testing.T) {
+	args := []string{"type", "--json", "input-1", "--", "-c", "--json", "-o", "literal"}
+	jsonOut, compactOut := parseGlobalFlags(args)
+	if !jsonOut || compactOut {
+		t.Fatalf("expected jsonOut=true compactOut=false before --, got (%v, %v)", jsonOut, compactOut)
+	}
+	clean := stripFlags(args)
+	want := []string{"type", "input-1", "-c", "--json", "-o", "literal"}
+	if strings.Join(clean, "|") != strings.Join(want, "|") {
+		t.Fatalf("stripFlags(%v) = %v, want %v", args, clean, want)
+	}
+	outPath, err := parseOutputFlag([]string{"screen", "--", "-o", "ignored.png"})
+	if err != nil || outPath != "screenshot.png" {
+		t.Fatalf("expected -o after -- to be ignored, got (%q, %v)", outPath, err)
+	}
+
+	resp := &protocol.Response{
+		Success: true,
+		Data:    map[string]interface{}{"exerciseType": "multiple_choice", "elements": []interface{}{"el1"}},
+	}
+	applyCompactFilter(resp, true)
+	if _, has := resp.Data.(map[string]interface{})["elements"]; has {
+		t.Fatal("expected applyCompactFilter to strip elements key")
+	}
+}

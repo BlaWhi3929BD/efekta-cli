@@ -353,9 +353,27 @@ func isKnownFlag(arg string) bool {
 	return arg == "--json" || arg == "--compact" || arg == "-c" || arg == "-o" || arg == "--output"
 }
 
+func parseGlobalFlags(args []string) (jsonOutput bool, compactOutput bool) {
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "--json" {
+			jsonOutput = true
+		}
+		if arg == "--compact" || arg == "-c" {
+			compactOutput = true
+		}
+	}
+	return jsonOutput, compactOutput
+}
+
 func parseOutputFlag(args []string) (string, error) {
 	outputPath := "screenshot.png"
 	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			break
+		}
 		if args[i] == "-o" || args[i] == "--output" {
 			if i+1 >= len(args) || isKnownFlag(args[i+1]) || strings.TrimSpace(args[i+1]) == "" {
 				return "", fmt.Errorf("flag %s requires an output file path", args[i])
@@ -369,15 +387,22 @@ func parseOutputFlag(args []string) (string, error) {
 
 func stripFlags(args []string) []string {
 	var clean []string
+	afterDoubleDash := false
 	for i := 0; i < len(args); i++ {
-		if args[i] == "--json" || args[i] == "--compact" || args[i] == "-c" {
+		if !afterDoubleDash && args[i] == "--" {
+			afterDoubleDash = true
 			continue
 		}
-		if args[i] == "-o" || args[i] == "--output" {
-			if i+1 < len(args) && !isKnownFlag(args[i+1]) {
-				i++
+		if !afterDoubleDash {
+			if args[i] == "--json" || args[i] == "--compact" || args[i] == "-c" {
+				continue
 			}
-			continue
+			if args[i] == "-o" || args[i] == "--output" {
+				if i+1 < len(args) && !isKnownFlag(args[i+1]) {
+					i++
+				}
+				continue
+			}
 		}
 		clean = append(clean, args[i])
 	}
@@ -399,16 +424,7 @@ func main() {
 		os.Exit(0)
 	}
 
-	jsonOutput := false
-	compactOutput := false
-	for _, arg := range os.Args[1:] {
-		if arg == "--json" {
-			jsonOutput = true
-		}
-		if arg == "--compact" || arg == "-c" {
-			compactOutput = true
-		}
-	}
+	jsonOutput, compactOutput := parseGlobalFlags(os.Args[1:])
 
 	posArgs := stripFlags(os.Args[1:])
 	if len(posArgs) == 0 {
@@ -451,9 +467,15 @@ func main() {
 		applyCompactFilter(resp, compactOutput)
 		if jsonOutput {
 			printJSON(resp)
+			if !resp.Success {
+				os.Exit(1)
+			}
 			return
 		}
 		printStateHuman(resp)
+		if !resp.Success {
+			os.Exit(1)
+		}
 
 	case "next", "ff":
 		hops := 9

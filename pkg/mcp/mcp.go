@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -211,6 +212,10 @@ func getToolDefinitions() []map[string]interface{} {
 						"type":        "string",
 						"description": "Element virtual ID (e.g. opt-1, next-1), CSS selector, text, or x,y coordinates",
 					},
+					"compact": map[string]interface{}{
+						"type":        "boolean",
+						"description": "Strip coordinate dump (default: true)",
+					},
 				},
 				"required": []string{"target"},
 			},
@@ -228,6 +233,10 @@ func getToolDefinitions() []map[string]interface{} {
 					"target": map[string]interface{}{
 						"type":        "string",
 						"description": "Target slot/column virtual ID (e.g. slot-1)",
+					},
+					"compact": map[string]interface{}{
+						"type":        "boolean",
+						"description": "Strip coordinate dump (default: true)",
 					},
 				},
 				"required": []string{"source", "target"},
@@ -247,6 +256,10 @@ func getToolDefinitions() []map[string]interface{} {
 						"type":        "string",
 						"description": "Text to type into the blank",
 					},
+					"compact": map[string]interface{}{
+						"type":        "boolean",
+						"description": "Strip coordinate dump (default: true)",
+					},
 				},
 				"required": []string{"target", "text"},
 			},
@@ -260,6 +273,10 @@ func getToolDefinitions() []map[string]interface{} {
 					"key": map[string]interface{}{
 						"type":        "string",
 						"description": "Key name (e.g. Enter, Backspace, Escape, Tab, Space)",
+					},
+					"compact": map[string]interface{}{
+						"type":        "boolean",
+						"description": "Strip coordinate dump (default: true)",
 					},
 				},
 				"required": []string{"key"},
@@ -279,6 +296,10 @@ func getToolDefinitions() []map[string]interface{} {
 						"type":        "integer",
 						"description": "Optional pixel offset (default: 400)",
 					},
+					"compact": map[string]interface{}{
+						"type":        "boolean",
+						"description": "Strip coordinate dump (default: true)",
+					},
 				},
 				"required": []string{"direction"},
 			},
@@ -292,6 +313,10 @@ func getToolDefinitions() []map[string]interface{} {
 					"condition": map[string]interface{}{
 						"type":        "string",
 						"description": "'video-end', 'next', 'unlocked', or duration (e.g. '350', '1500ms', '2s')",
+					},
+					"compact": map[string]interface{}{
+						"type":        "boolean",
+						"description": "Strip coordinate dump (default: true)",
 					},
 				},
 				"required": []string{"condition"},
@@ -320,6 +345,10 @@ func getToolDefinitions() []map[string]interface{} {
 					"text": map[string]interface{}{
 						"type":        "string",
 						"description": "'all' (default) to speak target phrase(s) automatically, or custom English text to speak",
+					},
+					"compact": map[string]interface{}{
+						"type":        "boolean",
+						"description": "Strip coordinate dump (default: true)",
 					},
 				},
 			},
@@ -394,6 +423,10 @@ func getToolDefinitions() []map[string]interface{} {
 						"type":        "string",
 						"enum":        []string{"auto", "choice", "gaps", "sort", "pair", "order", "sentence", "speak"},
 						"description": "Solver strategy to execute: auto | choice | gaps | sort | pair | order | sentence | speak",
+					},
+					"compact": map[string]interface{}{
+						"type":        "boolean",
+						"description": "Strip coordinate dump (default: true)",
 					},
 				},
 				"required": []string{"strategy"},
@@ -528,6 +561,18 @@ func executeTool(params toolCallParams, execFn CommandExecutor) (string, bool) {
 		}
 	case "efekta_screenshot":
 		outPath := strings.TrimSpace(strArg("outputPath"))
+		if outPath != "" {
+			if strings.ContainsRune(outPath, '\x00') {
+				return "Error: invalid screenshot outputPath", true
+			}
+			outPath = filepath.Clean(outPath)
+			if !strings.EqualFold(filepath.Ext(outPath), ".png") {
+				return fmt.Sprintf("Error: screenshot outputPath must end with .png (got %q)", outPath), true
+			}
+			if info, statErr := os.Stat(outPath); statErr == nil && info.IsDir() {
+				return fmt.Sprintf("Error: screenshot outputPath %q is a directory", outPath), true
+			}
+		}
 		resp, err := execFn(protocol.Command{Action: "screenshot"})
 		if err != nil {
 			return fmt.Sprintf("Error: %v", err), true

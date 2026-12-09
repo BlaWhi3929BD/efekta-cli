@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
@@ -39,7 +40,7 @@ func UnwrapMatchingQuotes(s string) string {
 	} else {
 		inner = strings.ReplaceAll(inner, `\'`, `'`)
 	}
-	return strings.TrimSpace(inner)
+	return inner
 }
 
 func parseWaitMillis(tok string) (int, bool) {
@@ -53,7 +54,7 @@ func parseWaitMillis(tok string) (int, bool) {
 	}
 	if strings.HasSuffix(s, "s") {
 		f, err := strconv.ParseFloat(strings.TrimSuffix(s, "s"), 64)
-		if err != nil || f < 0 {
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
 			return 0, false
 		}
 		return int(f * 1000), true
@@ -125,31 +126,21 @@ func ParseBatchString(batchStr string) []BatchSubCommand {
 		}
 		act := strings.ToLower(tokens[0])
 		rawRest := strings.TrimSpace(item[len(tokens[0]):])
-		rest := UnwrapMatchingQuotes(rawRest)
+		rest := strings.TrimSpace(UnwrapMatchingQuotes(rawRest))
 
 		switch act {
 		case "status", "state":
 			subs = append(subs, BatchSubCommand{Action: "status", StopOnError: true})
 		case "click":
-			if rest != "" {
-				subs = append(subs, BatchSubCommand{Action: "click", Target: rest, StopOnError: true})
-			}
+			subs = append(subs, BatchSubCommand{Action: "click", Target: rest, StopOnError: true})
 		case "pick":
-			if rest != "" {
-				subs = append(subs, BatchSubCommand{Action: "pick", Target: rest, StopOnError: true})
-			}
+			subs = append(subs, BatchSubCommand{Action: "pick", Target: rest, StopOnError: true})
 		case "pair", "match":
-			if rest != "" {
-				subs = append(subs, BatchSubCommand{Action: "pair", Target: rest, StopOnError: true})
-			}
+			subs = append(subs, BatchSubCommand{Action: "pair", Target: rest, StopOnError: true})
 		case "sort":
-			if rest != "" {
-				subs = append(subs, BatchSubCommand{Action: "sort", Target: rest, StopOnError: true})
-			}
+			subs = append(subs, BatchSubCommand{Action: "sort", Target: rest, StopOnError: true})
 		case "gaps", "fill":
-			if rest != "" {
-				subs = append(subs, BatchSubCommand{Action: "gaps", Target: rest, StopOnError: true})
-			}
+			subs = append(subs, BatchSubCommand{Action: "gaps", Target: rest, StopOnError: true})
 		case "speak", "say":
 			target := rest
 			if target == "" {
@@ -198,17 +189,33 @@ func ParseBatchString(batchStr string) []BatchSubCommand {
 			subs = append(subs, BatchSubCommand{Action: "seek", Target: rest, StopOnError: true})
 		case "drag":
 			if len(tokens) >= 3 {
-				subs = append(subs, BatchSubCommand{Action: "drag", Source: tokens[1], Target: tokens[2], StopOnError: true})
+				subs = append(subs, BatchSubCommand{
+					Action:      "drag",
+					Source:      strings.TrimSpace(UnwrapMatchingQuotes(tokens[1])),
+					Target:      strings.TrimSpace(UnwrapMatchingQuotes(tokens[2])),
+					StopOnError: true,
+				})
+			} else {
+				subs = append(subs, BatchSubCommand{Action: "drag", Source: rest, StopOnError: true})
 			}
 		case "type":
 			if len(tokens) >= 3 {
 				afterTarget := strings.TrimSpace(rawRest[len(tokens[1]):])
 				text := UnwrapMatchingQuotes(afterTarget)
-				subs = append(subs, BatchSubCommand{Action: "type", Target: tokens[1], Text: text, StopOnError: true})
+				subs = append(subs, BatchSubCommand{
+					Action:      "type",
+					Target:      strings.TrimSpace(UnwrapMatchingQuotes(tokens[1])),
+					Text:        text,
+					StopOnError: true,
+				})
+			} else {
+				subs = append(subs, BatchSubCommand{Action: "type", Target: rest, StopOnError: true})
 			}
 		case "press", "key":
 			if len(tokens) >= 2 {
-				subs = append(subs, BatchSubCommand{Action: "press", Target: tokens[1], StopOnError: true})
+				subs = append(subs, BatchSubCommand{Action: "press", Target: strings.TrimSpace(UnwrapMatchingQuotes(tokens[1])), StopOnError: true})
+			} else {
+				subs = append(subs, BatchSubCommand{Action: "press", StopOnError: true})
 			}
 		case "scroll":
 			dir := "down"
@@ -238,6 +245,8 @@ func ParseBatchString(batchStr string) []BatchSubCommand {
 		case "eval", "query":
 			if rest != "" {
 				subs = append(subs, BatchSubCommand{Action: "eval", Target: rest, StopOnError: true})
+			} else {
+				subs = append(subs, BatchSubCommand{Action: "eval", Target: "", StopOnError: true})
 			}
 		case "solve":
 			strat := "auto"
@@ -264,6 +273,9 @@ func ParseBatchString(batchStr string) []BatchSubCommand {
 			default:
 				subs = append(subs, BatchSubCommand{Action: "solve_" + strat, StopOnError: true})
 			}
+		default:
+			// Preserve unknown actions with StopOnError so typos fail loudly instead of silently skipping.
+			subs = append(subs, BatchSubCommand{Action: act, Target: rest, StopOnError: true})
 		}
 	}
 	return subs
