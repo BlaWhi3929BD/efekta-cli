@@ -86,9 +86,10 @@
   }
 
   // Register frame with background service so commands can be routed directly to iframes,
-  // and send a lightweight 10s keepalive ping from HTTPS tabs so Firefox MV3 event page never stays asleep for 60s.
+  // and send a lightweight 5s keepalive ping from HTTPS tabs so MV3 event pages stay connected.
   try {
     const isTop = window === window.top;
+    let keepaliveTimer = null;
     const registerFrame = (type) => {
       try {
         chrome.runtime.sendMessage({
@@ -97,20 +98,27 @@
           isTop,
           isLessonPlayer: !isTop && isStudyPlayerFrame()
         });
-      } catch (_) {}
+      } catch (e) {
+        if (keepaliveTimer && e && /context invalidated/i.test(String(e.message || e))) {
+          clearInterval(keepaliveTimer);
+          keepaliveTimer = null;
+        }
+      }
     };
     registerFrame("FRAME_REGISTER");
     if (window.location && window.location.protocol === "https:" && typeof setInterval === "function") {
-      setInterval(() => registerFrame("FRAME_PING"), 5000);
+      keepaliveTimer = setInterval(() => registerFrame("FRAME_PING"), 5000);
     }
   } catch (_) {}
 
   const elementRegistry = new Map();
   const idToTextMap = new Map();
-  // Batch-level snapshot preserved across subcommands in a single batch call
+  // Batch-level snapshot preserved across same-screen subcommands in a single batch call
   const batchElementSnapshot = new Map();
   const batchTextSnapshot = new Map();
   let inBatchExecution = false;
+  let lastKnownTabUrl = "";
+  let commandQueue = Promise.resolve();
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -424,15 +432,21 @@
     const endX = dstRect.left + dstRect.width / 2;
     const endY = dstRect.top + dstRect.height / 2;
 
+    const win = (sourceEl.ownerDocument && sourceEl.ownerDocument.defaultView) || window;
+    const doc = sourceEl.ownerDocument || document;
+    const PEvent = win.PointerEvent || PointerEvent;
+    const MEvent = win.MouseEvent || MouseEvent;
+    const DEvent = (typeof win.DragEvent === "function" && win.DragEvent) || (typeof DragEvent === "function" ? DragEvent : null);
+
     const downInit = {
       bubbles: true,
       cancelable: true,
       composed: true,
-      view: window,
+      view: win,
       clientX: startX,
       clientY: startY,
-      screenX: startX + (window.screenX || 0),
-      screenY: startY + (window.screenY || 0),
+      screenX: startX + (win.screenX || 0),
+      screenY: startY + (win.screenY || 0),
       button: 0,
       buttons: 1,
       isPrimary: true,
@@ -440,29 +454,28 @@
       pointerType: "mouse"
     };
 
-    const win = (sourceEl.ownerDocument && sourceEl.ownerDocument.defaultView) || window;
-    const doc = sourceEl.ownerDocument || document;
-
-    sourceEl.dispatchEvent(new PointerEvent("pointerover", downInit));
-    sourceEl.dispatchEvent(new MouseEvent("mouseover", downInit));
-    sourceEl.dispatchEvent(new PointerEvent("pointerdown", downInit));
-    sourceEl.dispatchEvent(new MouseEvent("mousedown", downInit));
+    sourceEl.dispatchEvent(new PEvent("pointerover", downInit));
+    sourceEl.dispatchEvent(new MEvent("mouseover", downInit));
+    sourceEl.dispatchEvent(new PEvent("pointerdown", downInit));
+    sourceEl.dispatchEvent(new MEvent("mousedown", downInit));
 
     let dataTransfer = null;
     try {
-      dataTransfer = new DataTransfer();
-      const text = cleanText(sourceEl);
-      dataTransfer.setData("text/plain", text);
-      sourceEl.dispatchEvent(
-        new DragEvent("dragstart", {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          dataTransfer,
-          clientX: startX,
-          clientY: startY
-        })
-      );
+      if (DEvent && typeof DataTransfer === "function") {
+        dataTransfer = new DataTransfer();
+        const text = cleanText(sourceEl);
+        dataTransfer.setData("text/plain", text);
+        sourceEl.dispatchEvent(
+          new DEvent("dragstart", {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            dataTransfer,
+            clientX: startX,
+            clientY: startY
+          })
+        );
+      }
     } catch (_) {}
 
     await sleep(40);
@@ -488,19 +501,19 @@
       };
 
       const hoverEl = doc.elementFromPoint(curX, curY) || targetEl;
-      hoverEl.dispatchEvent(new PointerEvent("pointermove", moveInit));
-      hoverEl.dispatchEvent(new MouseEvent("mousemove", moveInit));
-      doc.dispatchEvent(new PointerEvent("pointermove", moveInit));
-      doc.dispatchEvent(new MouseEvent("mousemove", moveInit));
+      hoverEl.dispatchEvent(new PEvent("pointermove", moveInit));
+      hoverEl.dispatchEvent(new MEvent("mousemove", moveInit));
+      doc.dispatchEvent(new PEvent("pointermove", moveInit));
+      doc.dispatchEvent(new MEvent("mousemove", moveInit));
       if (win && typeof win.dispatchEvent === "function") {
-        win.dispatchEvent(new PointerEvent("pointermove", moveInit));
-        win.dispatchEvent(new MouseEvent("mousemove", moveInit));
+        win.dispatchEvent(new PEvent("pointermove", moveInit));
+        win.dispatchEvent(new MEvent("mousemove", moveInit));
       }
 
-      if (dataTransfer) {
+      if (dataTransfer && DEvent) {
         if (i === steps - 1) {
           targetEl.dispatchEvent(
-            new DragEvent("dragenter", {
+            new DEvent("dragenter", {
               bubbles: true,
               cancelable: true,
               composed: true,
@@ -511,7 +524,7 @@
           );
         }
         targetEl.dispatchEvent(
-          new DragEvent("dragover", {
+          new DEvent("dragover", {
             bubbles: true,
             cancelable: true,
             composed: true,
@@ -524,9 +537,9 @@
       await sleep(25);
     }
 
-    if (dataTransfer) {
+    if (dataTransfer && DEvent) {
       targetEl.dispatchEvent(
-        new DragEvent("drop", {
+        new DEvent("drop", {
           bubbles: true,
           cancelable: true,
           composed: true,
@@ -553,16 +566,16 @@
       pointerType: "mouse"
     };
 
-    targetEl.dispatchEvent(new PointerEvent("pointerup", upInit));
-    targetEl.dispatchEvent(new MouseEvent("mouseup", upInit));
-    doc.dispatchEvent(new PointerEvent("pointerup", upInit));
-    doc.dispatchEvent(new MouseEvent("mouseup", upInit));
-    win.dispatchEvent(new PointerEvent("pointerup", upInit));
-    win.dispatchEvent(new MouseEvent("mouseup", upInit));
+    targetEl.dispatchEvent(new PEvent("pointerup", upInit));
+    targetEl.dispatchEvent(new MEvent("mouseup", upInit));
+    doc.dispatchEvent(new PEvent("pointerup", upInit));
+    doc.dispatchEvent(new MEvent("mouseup", upInit));
+    win.dispatchEvent(new PEvent("pointerup", upInit));
+    win.dispatchEvent(new MEvent("mouseup", upInit));
 
-    if (dataTransfer) {
+    if (dataTransfer && DEvent) {
       sourceEl.dispatchEvent(
-        new DragEvent("dragend", {
+        new DEvent("dragend", {
           bubbles: true,
           cancelable: true,
           composed: true,
@@ -986,8 +999,19 @@
   function isProgressTest(docs) {
     docs = docs || getAllDocs();
     const curPath = (window.location && window.location.pathname) || "";
-    if (/\/(test-view|progress-test|final-test|test-player)\b/i.test(curPath)) {
+    const testPathRe = /\/(test-view|progress-test|final-test|test-player)\b/i;
+    if (testPathRe.test(curPath)) {
       return true;
+    }
+    if (lastKnownTabUrl) {
+      try {
+        const parsedTab = new URL(lastKnownTabUrl);
+        if (testPathRe.test(parsedTab.pathname || "")) {
+          return true;
+        }
+      } catch (_) {
+        if (testPathRe.test(lastKnownTabUrl)) return true;
+      }
     }
     for (const doc of docs) {
       if (
@@ -1154,7 +1178,7 @@
       }
 
       // Skip non-interactive speaking display word labels (<label class="word"> inside ef-speaking-practice-task)
-      const cls = (typeof el.className === "string" ? el.className : "").toLowerCase();
+      const cls = getClassName(el).toLowerCase();
       const role = (el.getAttribute("role") || "").toLowerCase();
       const testId = (el.getAttribute("data-testid") || "").toLowerCase();
       const ariaLabel = (el.getAttribute("aria-label") || "").trim();
@@ -1678,7 +1702,7 @@
     }
     for (const f of feedbackEls) {
       const fText = cleanText(f);
-      const fCls = (typeof f.className === "string" ? f.className : "").toLowerCase();
+      const fCls = getClassName(f).toLowerCase();
       if (isIncorrectClass(fCls) || hasClassToken(fCls, /(?:^|[-_])(wrong|error)(?:$|[-_])/)) {
         feedback = "incorrect: " + fText.slice(0, 100);
         break;
@@ -1739,6 +1763,30 @@
 
     const isHumanVerification = docs.some((doc) =>
       doc.querySelector("#cf-turnstile, script[src*='challenges.cloudflare.com/turnstile'], iframe[src*='challenges.cloudflare.com']")
+    );
+
+    const overviewSteps = [];
+    for (const d of docs) {
+      overviewSteps.push(
+        ...Array.from(d.querySelectorAll("ef-lesson-overview-step")).filter(isVisible)
+      );
+    }
+    const isOverviewStepPassed = (s) => {
+      const txt = (s.innerText || s.textContent || "").toLowerCase();
+      const cls = getClassName(s).toLowerCase();
+      return (
+        cls.includes("completed") ||
+        cls.includes("passed") ||
+        txt.includes("completed") ||
+        /\bpassed\b/.test(txt) ||
+        !!s.querySelector(".completed, .passed, .is-passed, [class*='is-passed'], [class*='check']")
+      );
+    };
+    const allOverviewStepsPassed =
+      overviewSteps.length > 0 && overviewSteps.every(isOverviewStepPassed);
+
+    const isCourseOverview = docs.some((d) =>
+      d.querySelector("div[data-id^='selfStudy-level-view-list-section-unit-']")
     );
 
     if (isHumanVerification) {
@@ -1850,35 +1898,14 @@
         actionTemplate = `efekta batch "pick ${choiceEls[0] ? choiceEls[0].id : "opt-1"}; next" --json -c`;
         summary = `Pick the right option(s) from ${choiceEls.length} choices and auto-advance with '; next'.`;
       }
+    } else if (allOverviewStepsPassed) {
+      exerciseType = "lesson_completed";
+      actionTemplate = `efekta lesson next --json -c`;
+      summary = `Lesson completed (${overviewSteps.length}/${overviewSteps.length} steps passed). Run 'efekta lesson next --json -c' to advance to the next lesson.`;
     } else if (stageEls.length >= 2 && !nextBtn) {
-      const overviewSteps = [];
-      for (const d of docs) {
-        overviewSteps.push(
-          ...Array.from(d.querySelectorAll("ef-lesson-overview-step")).filter(isVisible)
-        );
-      }
-      const isStepPassed = (s) => {
-        const txt = (s.innerText || s.textContent || "").toLowerCase();
-        const cls = getClassName(s).toLowerCase();
-        return (
-          cls.includes("completed") ||
-          cls.includes("passed") ||
-          txt.includes("completed") ||
-          /\bpassed\b/.test(txt) ||
-          !!s.querySelector(".completed, .passed, .is-passed, [class*='is-passed'], [class*='check']")
-        );
-      };
-      const allStepsPassed =
-        overviewSteps.length > 0 && overviewSteps.every(isStepPassed);
-      if (allStepsPassed) {
-        exerciseType = "lesson_completed";
-        actionTemplate = `efekta lesson next --json -c`;
-        summary = `Lesson completed (${overviewSteps.length}/${overviewSteps.length} steps passed). Run 'efekta lesson next --json -c' to advance to the next lesson.`;
-      } else {
-        exerciseType = "lesson_overview";
-        actionTemplate = `efekta next --json -c`;
-        summary = `Lesson overview screen (${stageEls.length} steps). Run 'efekta next --json -c' to enter the next incomplete step.`;
-      }
+      exerciseType = "lesson_overview";
+      actionTemplate = `efekta next --json -c`;
+      summary = `Lesson overview screen (${stageEls.length} steps). Run 'efekta next --json -c' to enter the next incomplete step.`;
     } else if (nextBtn) {
       exerciseType = "passive_screen";
       actionTemplate = `efekta next --json -c`;
@@ -1887,6 +1914,10 @@
       exerciseType = "video_stage";
       actionTemplate = `efekta next --json -c`;
       summary = `Video stage. Run 'efekta next --json -c' or 'efekta wait video-end'.`;
+    } else if (isCourseOverview) {
+      exerciseType = "course_overview";
+      actionTemplate = `efekta batch "lesson next; auto" --json -c`;
+      summary = `Course overview dashboard. Run 'efekta batch "lesson next; auto" --json -c' or 'efekta lesson list --json -c'.`;
     }
 
     const actEls = elements.filter((e) => e.type === "activity_nav");
@@ -3498,6 +3529,7 @@
 
       // Wait up to 6.5s for Efekta ASR grading to complete
       const gradeStart = Date.now();
+      let wasRejected = false;
       while (Date.now() - gradeStart < 6500) {
         await sleep(200);
         let isWaiting = false;
@@ -3524,6 +3556,8 @@
             log.push(`Speech accepted! Next button unlocked (${afterSt.nextButtonId || "passed"}).`);
             return {
               success: true,
+              accepted: true,
+              rejected: false,
               message: `Spoke "${targetPhrase}" (${preparedClip.source}) and passed!`,
               spokenText: targetPhrase,
               source: preparedClip.source,
@@ -3531,7 +3565,11 @@
               log
             };
           }
-          if (isIncorrect || Date.now() - gradeStart >= 1000) {
+          if (isIncorrect) {
+            wasRejected = true;
+            break;
+          }
+          if (Date.now() - gradeStart >= 1000) {
             break;
           }
         }
@@ -3540,6 +3578,8 @@
       const endSt = inspectState();
       return {
         success: true,
+        accepted: !!endSt.canProceed,
+        rejected: wasRejected,
         message: `Spoke "${targetPhrase}" (${preparedClip.source})`,
         spokenText: targetPhrase,
         source: preparedClip.source,
@@ -3566,7 +3606,7 @@
 
     const spokenPhrases = [];
     const logs = [];
-    for (let itemIdx = 0; itemIdx < 8; itemIdx++) {
+    for (let itemIdx = 0; itemIdx < 20; itemIdx++) {
       const curDocs = getAllDocs();
       const curInfo = extractSpeakingInfo(curDocs);
       const curSt = inspectState();
@@ -3882,8 +3922,14 @@
     };
   }
 
-  // Skip all phrases of a pronunciation drill in 1 shot
+  // Skip all phrases of a pronunciation drill in 1 shot (disabled on Progress Tests)
   async function executeSkipDrill() {
+    if (isProgressTest()) {
+      return {
+        success: false,
+        error: "Progress Test detected: skipping speaking tasks is disabled on formal assessments."
+      };
+    }
     let skipped = 0;
     const t0 = Date.now();
     for (let guard = 0; guard < 20 && Date.now() - t0 < 15000; guard++) {
@@ -4557,6 +4603,7 @@
 
       inspectState();
       const curItems1 = getSortItems();
+      if (!curItems1[candIdx] || !curItems1[firstUnlockedIdx]) break;
       await simulateDragAndDrop(curItems1[candIdx], curItems1[firstUnlockedIdx]);
       moves++;
       await sleep(120);
@@ -4565,6 +4612,7 @@
         const curItems2 = getSortItems();
         if (curItems2[firstUnlockedIdx + 1] && curItems2[candIdx]) {
           await simulateDragAndDrop(curItems2[firstUnlockedIdx + 1], curItems2[candIdx]);
+          moves++;
           await sleep(120);
         }
       }
@@ -4960,7 +5008,21 @@
       return false;
     }
     st = st || inspectState();
-    if (st.exerciseType === "lesson_overview" || st.exerciseType === "lesson_completed") {
+    if (
+      st.exerciseType === "lesson_overview" ||
+      st.exerciseType === "lesson_completed" ||
+      st.exerciseType === "course_overview" ||
+      st.exerciseType === "multiple_choice" ||
+      st.exerciseType === "progress_test_choice" ||
+      st.exerciseType === "selection_gaps" ||
+      st.exerciseType === "fill_in_the_blanks" ||
+      st.exerciseType === "matching_pairs" ||
+      st.exerciseType === "categorize_columns" ||
+      st.exerciseType === "order_sentence" ||
+      st.exerciseType === "order_dialogue" ||
+      st.exerciseType === "writing_essay" ||
+      st.exerciseType === "speaking_practice"
+    ) {
       avatarStickyAt = 0;
       return false;
     }
@@ -5041,20 +5103,22 @@
   // `dialogue [picks] [once]` - answers ALL avatar turns in one command:
   // [click "Okay, got it"] -> wait for options -> speak option -> Next -> wait for next options ... -> summary.
   // picks: comma/space separated per-turn choices (opt-2 | B | text); missing picks use a heuristic.
-  async function executeDialogue(spec = "") {
+  async function executeDialogue(spec = "", maxDurationMs = 240000) {
     const tokens = String(spec || "").split(/[\s,]+/).filter(Boolean);
     const once = tokens.some((t) => /^(once|one|1turn)$/i.test(t));
     const picks = tokens.filter((t) => !/^(once|one|1turn|auto|all)$/i.test(t));
     const turns = [];
     let scenario = "";
     let retries = 0;
+    let turnSpeechAttempts = 0;
     let emptyOptPolls = 0;
     let lastTurnSig = "";
     const triedTapTexts = new Set();
     const triedSpeechTexts = new Set();
     const t0 = Date.now();
+    const budgetMs = Math.max(15000, Number(maxDurationMs) || 240000);
 
-    for (let guard = 0; guard < 60 && Date.now() - t0 < 270000; guard++) {
+    for (let guard = 0; guard < 60 && Date.now() - t0 < budgetMs; guard++) {
       await dismissOverlaysIfPresent();
 
       // End-of-activity summary
@@ -5097,6 +5161,8 @@
         const b = resolveElement(st.nextButtonId);
         if (b) {
           emptyOptPolls = 0;
+          retries = 0;
+          turnSpeechAttempts = 0;
           triedTapTexts.clear();
           triedSpeechTexts.clear();
           await simulateClick(b);
@@ -5175,6 +5241,8 @@
       if (curTurnSig !== lastTurnSig) {
         triedTapTexts.clear();
         triedSpeechTexts.clear();
+        retries = 0;
+        turnSpeechAttempts = 0;
         lastTurnSig = curTurnSig;
       }
 
@@ -5226,28 +5294,37 @@
           await sleep(250);
         }
         triedSpeechTexts.add(choice.text.toLowerCase());
+        turnSpeechAttempts++;
         res = await speakSinglePhrase(choice.id);
         const after = inspectState();
         if (!after.canProceed) {
-          // If speech was recognized by ASR (res.success) but Next didn't unlock, choice was the wrong dialogue option;
-          // immediately try the next untried option on the next loop iteration!
-          if (!res.success && ++retries > 2) {
+          const exhaustedOptions =
+            opts.length > 0 && opts.every((o) => o.incorrect || triedSpeechTexts.has(o.text.toLowerCase()));
+          const maxAttemptsForTurn = Math.max(opts.length * 2, 4);
+          if (!res.success || exhaustedOptions) {
+            retries++;
+          }
+          if (retries > 2 || turnSpeechAttempts >= maxAttemptsForTurn) {
             const skipBtn = findSkipButtonEl();
             if (skipBtn) {
               await simulateClick(skipBtn);
               await sleep(600);
               retries = 0;
+              turnSpeechAttempts = 0;
+              triedSpeechTexts.clear();
               continue;
             }
             return {
               success: false,
-              message: `Dialogue stopped: speech was not accepted after retries (${res.error || res.message || "unknown"}). Try 'speak ${choice.id}' manually.`,
+              error: `Dialogue stopped: speech was not accepted after ${turnSpeechAttempts} attempt(s) (${res.error || res.message || "not accepted"}). Try 'speak ${choice.id}' manually.`,
+              message: `Dialogue stopped: speech was not accepted after ${turnSpeechAttempts} attempt(s) (${res.error || res.message || "not accepted"}). Try 'speak ${choice.id}' manually.`,
               turns
             };
           }
           continue;
         }
         retries = 0;
+        turnSpeechAttempts = 0;
         triedSpeechTexts.clear();
         turns.push({ turn: turns.length + 1, option: `${choice.id} ${choice.letter}`.trim(), text: choice.text, how });
       } else {
@@ -5407,6 +5484,13 @@
 
   // `sequence [tokens|auto]` - automatically sequences tap-option tokens in ef-sequencing-tap-option-task
   async function executeSequence(spec = "") {
+    const rawCheck = String(spec || "").trim();
+    if ((!rawCheck || rawCheck.toLowerCase() === "auto") && isProgressTest()) {
+      return {
+        success: false,
+        error: "Progress Test detected: heuristic auto-sequencing ('sequence auto') is disabled on formal assessments. Pass the exact target sentence instead."
+      };
+    }
     const docs = getAllDocs();
     let orderedList = null;
     let unorderedList = null;
@@ -5900,7 +5984,8 @@
       }
 
       if (isAvatarContext(st)) {
-        const r = await executeDialogue("");
+        const remainingDialogueMs = Math.max(20000, 260000 - (Date.now() - t0));
+        const r = await executeDialogue("", remainingDialogueMs);
         steps.push(`dialogue: ${r.message}`);
         if (!r.success) return finish({ success: false, needsAgent: true, stoppedAt: "speaking_avatar", message: r.message });
         continue;
@@ -6053,6 +6138,19 @@
           needsAgent: true,
           stoppedAt: t,
           message: `Needs your answer: ${t}. Use agentHint.actionTemplate, then run 'autopilot' again (or end the batch with '; auto').`
+        });
+      }
+
+      if (t === "course_overview") {
+        const lRes = await executeLesson("next");
+        if (lRes.success) {
+          steps.push(`lesson: ${lRes.message}`);
+          continue;
+        }
+        return finish({
+          needsAgent: true,
+          stoppedAt: "course_overview",
+          message: lRes.error || "On course overview. Run 'efekta batch \"lesson next; auto\" --json -c'."
         });
       }
 
@@ -6335,7 +6433,7 @@
               const hasCompletedBadge =
                 !isLocked &&
                 linkEl.querySelector(
-                  "[data-icon='check'], .is-passed, .completed, div[class*='rounded-full'] svg, div[class*='rounded-full']"
+                  "[data-icon='check'], .is-passed, .completed, div[class*='rounded-full'] svg"
                 ) !== null;
 
               const isCompleted =
@@ -6638,7 +6736,8 @@
       }
       case "press":
       case "key": {
-        const key = cmd.text || cmd.target || "Enter";
+        const key = cmd.text || cmd.target;
+        if (!key) return { success: false, error: "No key specified for press" };
         const target = cmd.text ? cmd.target : "";
         await simulateKeyPress(target, key);
         return { success: true, message: `Pressed key ${key}` };
@@ -6688,6 +6787,12 @@
         return { success: res.success, message: res.message, error: res.error, data: res };
       }
       case "solve_sentence": {
+        if (isProgressTest()) {
+          return {
+            success: false,
+            error: "Progress Test detected: trial-and-error solver ('solve sentence') is strictly disabled on formal assessments."
+          };
+        }
         const isTapSeq = getAllDocs().some((d) =>
           d.querySelector("ef-sequencing-tap-option-task")
         );
@@ -6723,6 +6828,12 @@
         return await executeSequence(cmd.target || cmd.text || "");
       }
       case "skip_speaking": {
+        if (isProgressTest()) {
+          return {
+            success: false,
+            error: "Progress Test detected: skipping speaking tasks is disabled on formal assessments."
+          };
+        }
         const st = inspectState();
         const hasSkipBtn = st.elements.some((e) => e.type === "skip_btn" && !e.disabled);
         if (st.exerciseType === "speaking_practice" || hasSkipBtn) {
@@ -6736,7 +6847,10 @@
         };
       }
       case "eval": {
-        const rawTarget = String(cmd.target || "body").trim();
+        const rawTarget = String(cmd.target || "").trim();
+        if (!rawTarget) {
+          return { success: false, error: "No CSS selector specified for eval" };
+        }
         const lowerTarget = rawTarget.toLowerCase();
         const docs = getAllDocs();
 
@@ -6803,22 +6917,24 @@
         for (const doc of docs) {
           try {
             nodes.push(...Array.from(doc.querySelectorAll(selector)));
-            const allHosts = doc.querySelectorAll("*");
-            for (const host of allHosts) {
-              if (host.shadowRoot) {
-                try {
-                  nodes.push(...Array.from(host.shadowRoot.querySelectorAll(selector)));
-                } catch (_) {}
-              }
+          } catch (e) {
+            return { success: false, error: `Invalid CSS selector: ${selector}` };
+          }
+          const allHosts = doc.querySelectorAll("*");
+          for (const host of allHosts) {
+            if (host.shadowRoot) {
+              try {
+                nodes.push(...Array.from(host.shadowRoot.querySelectorAll(selector)));
+              } catch (_) {}
             }
-          } catch (_) {}
+          }
         }
         return {
           success: true,
           data: nodes.slice(0, 50).map((n) => ({
             tag: n.tagName.toLowerCase(),
             id: n.getAttribute("data-efekta-id") || n.id || "",
-            className: (typeof n.className === "string" ? n.className : "").slice(0, 80),
+            className: getClassName(n).slice(0, 80),
             text: cleanText(n).slice(0, 200),
             src: n.getAttribute("src") || "",
             href: n.getAttribute("href") || ""
@@ -6830,88 +6946,148 @@
     }
   }
 
-  chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-    (async () => {
-      try {
-        if (request.action === "batch") {
-          const commands = Array.isArray(request.commands) ? request.commands : [];
-          if (commands.length === 0) {
-            sendResponse({
-              success: false,
-              error: "Batch command list is empty"
-            });
-            return;
-          }
-          // Take upfront pre-batch snapshot so consecutive sort/pick/pair commands never suffer from DOM ID shifts!
-          inspectState();
-          batchElementSnapshot.clear();
-          batchTextSnapshot.clear();
-          for (const [k, v] of elementRegistry.entries()) batchElementSnapshot.set(k, v);
-          for (const [k, v] of idToTextMap.entries()) batchTextSnapshot.set(k, v);
-          inBatchExecution = true;
+  const NAV_RESET_ACTIONS = new Set([
+    "next",
+    "ff",
+    "auto",
+    "autopilot",
+    "dialogue",
+    "avatar",
+    "essay",
+    "write",
+    "lesson",
+    "unit",
+    "skip",
+    "skip_speaking"
+  ]);
 
-          const results = [];
-          const autoReadNotes = [];
-          try {
-            for (const sub of commands) {
-              const r = await executeSingleCommand(sub);
-              if (r.autoReadNotes && r.autoReadNotes.length > 0) {
-                for (const n of r.autoReadNotes) {
-                  if (!autoReadNotes.includes(n)) autoReadNotes.push(n);
-                }
-              }
-              results.push({ action: sub.action, target: sub.target, ...r });
-              if (!r.success && sub.stopOnError) break;
-            }
-          } finally {
+  async function processRequest(request) {
+    if (request && typeof request._tabUrl === "string" && request._tabUrl) {
+      lastKnownTabUrl = request._tabUrl;
+    }
+
+    if (request.action === "batch") {
+      const commands = Array.isArray(request.commands) ? request.commands : [];
+      if (commands.length === 0) {
+        return {
+          success: false,
+          error: "Batch command list is empty"
+        };
+      }
+      // Take upfront pre-batch snapshot so consecutive same-screen sort/pick/pair commands never suffer from DOM ID shifts
+      inspectState();
+      batchElementSnapshot.clear();
+      batchTextSnapshot.clear();
+      for (const [k, v] of elementRegistry.entries()) batchElementSnapshot.set(k, v);
+      for (const [k, v] of idToTextMap.entries()) batchTextSnapshot.set(k, v);
+      inBatchExecution = true;
+
+      const results = [];
+      const autoReadNotes = [];
+      let stoppedAt;
+      let needsAgent;
+      let steps;
+      try {
+        for (const sub of commands) {
+          const subAct = String(sub.action || "").toLowerCase();
+          // Clear pre-batch DOM snapshot before any navigational/multi-screen command so new screens never match stale nodes
+          if (NAV_RESET_ACTIONS.has(subAct)) {
             inBatchExecution = false;
             batchElementSnapshot.clear();
             batchTextSnapshot.clear();
           }
-
-          let finalState = inspectState();
-          finalState = await autoPeekSelectionGapOptions(finalState);
-          if (autoReadNotes.length > 0) {
-            finalState.autoReadNotes = autoReadNotes;
+          const r = await executeSingleCommand(sub);
+          if (r.autoReadNotes && r.autoReadNotes.length > 0) {
+            for (const n of r.autoReadNotes) {
+              if (!autoReadNotes.includes(n)) autoReadNotes.push(n);
+            }
           }
-          const allOk = results.every((r) => r.success);
-          const firstErr = results.find((r) => !r.success);
-          sendResponse({
-            success: allOk,
-            message: `Executed ${results.length} batch commands`,
-            error: allOk ? undefined : (firstErr?.error || firstErr?.message || "Batch command failed"),
-            results,
-            data: finalState
-          });
-          return;
+          if (r.stoppedAt) stoppedAt = r.stoppedAt;
+          if (typeof r.needsAgent === "boolean") needsAgent = r.needsAgent;
+          if (Array.isArray(r.steps) && r.steps.length > 0) steps = r.steps;
+          results.push({ action: sub.action, target: sub.target, ...r });
+          if (stoppedAt === "human_verification_required") break;
+          if (!r.success && sub.stopOnError) break;
         }
+      } finally {
+        inBatchExecution = false;
+        batchElementSnapshot.clear();
+        batchTextSnapshot.clear();
+      }
 
-        const result = await executeSingleCommand(request);
-        const act = (request.action || "").toLowerCase();
-        if (
-          act !== "status" &&
-          act !== "state" &&
-          act !== "eval" &&
-          act !== "voice" &&
-          act !== "screenshot" &&
-          !result.data
-        ) {
-          let st = inspectState();
-          st = await autoPeekSelectionGapOptions(st);
-          if (result.autoReadNotes && result.autoReadNotes.length > 0) {
-            st.autoReadNotes = result.autoReadNotes;
-          }
+      let finalState = inspectState();
+      finalState = await autoPeekSelectionGapOptions(finalState);
+      if (autoReadNotes.length > 0) {
+        finalState.autoReadNotes = autoReadNotes;
+      }
+      const allOk = results.every((r) => r.success);
+      const firstErr = results.find((r) => !r.success);
+      return {
+        success: allOk,
+        message: `Executed ${results.length} batch commands`,
+        error: allOk ? undefined : (firstErr?.error || firstErr?.message || "Batch command failed"),
+        ...(stoppedAt ? { stoppedAt } : {}),
+        ...(typeof needsAgent === "boolean" ? { needsAgent } : {}),
+        ...(steps ? { steps } : {}),
+        results,
+        data: finalState
+      };
+    }
+
+    const result = await executeSingleCommand(request);
+    const act = (request.action || "").toLowerCase();
+    const isSolverAction = act.startsWith("solve_") || act === "skip_speaking";
+    const isNonPageStateAction =
+      act === "status" ||
+      act === "state" ||
+      act === "eval" ||
+      act === "voice" ||
+      act === "screenshot";
+    if (!isNonPageStateAction && (!result.data || isSolverAction)) {
+      const hasPageState =
+        result.data &&
+        typeof result.data === "object" &&
+        !Array.isArray(result.data) &&
+        typeof result.data.exerciseType === "string";
+      if (!hasPageState) {
+        let st = inspectState();
+        st = await autoPeekSelectionGapOptions(st);
+        if (result.autoReadNotes && result.autoReadNotes.length > 0) {
+          st.autoReadNotes = result.autoReadNotes;
+        }
+        // Preserve solver-specific metadata (e.g. matched, sorted, filled, clicked, analysis) alongside PageState
+        if (result.data && typeof result.data === "object" && !Array.isArray(result.data)) {
+          result.data = Object.assign({}, result.data, st);
+        } else {
           result.data = st;
         }
-        sendResponse(result);
-      } catch (err) {
+      }
+    }
+    return result;
+  }
+
+  chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    // Serialize concurrent commands so shared DOM registry & batch snapshot state can never interleave
+    const run = commandQueue.then(
+      () => processRequest(request),
+      () => processRequest(request)
+    );
+    commandQueue = run.then(
+      () => {},
+      () => {}
+    );
+    run.then(
+      (res) => sendResponse(res),
+      (err) => {
         inBatchExecution = false;
+        batchElementSnapshot.clear();
+        batchTextSnapshot.clear();
         sendResponse({
           success: false,
           error: err && err.message ? err.message : String(err)
         });
       }
-    })();
+    );
     return true;
   });
 })();

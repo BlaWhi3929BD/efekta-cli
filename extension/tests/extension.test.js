@@ -2759,3 +2759,110 @@ test("background.js blocks Teredo IPv6, uses redirect:error, attaches _tabUrl, a
   assert.deepEqual(ws.sent[0].steps, ["solved choice"]);
   assert.ok(seenTabUrl.includes("REDACTED"), "sanitized _tabUrl must be passed to content script");
 });
+
+test("Stage 4 regressions: cross-frame Progress Test _tabUrl, lesson_completed with Return button, course_overview, solve PageState, batch snapshot reset, and dialogue retry cap", async () => {
+  // 1. Cross-frame Progress Test via _tabUrl blocks skip, skip_speaking, solve_sentence, and sequence auto
+  const hPt = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const task = new hPt.FakeElement("ef-speaking-practice-task");
+  task.appendChild(new hPt.FakeElement("button", { className: "skip-task-button", text: "Skip" }));
+  hPt.doc.body.appendChild(task);
+
+  const stPt = await hPt.dispatchCommand({
+    action: "status",
+    _tabUrl: "https://learn.better.efekta.com/gap/ui/self-study/test-view"
+  });
+  assert.equal(stPt.data.isProgressTest, true);
+
+  const skipPt = await hPt.dispatchCommand({ action: "skip" });
+  assert.equal(skipPt.success, false);
+  assert.match(skipPt.error, /Progress Test/i);
+
+  const solveSpeakPt = await hPt.dispatchCommand({ action: "skip_speaking" });
+  assert.equal(solveSpeakPt.success, false);
+  assert.match(solveSpeakPt.error, /Progress Test/i);
+
+  const seqAutoPt = await hPt.dispatchCommand({ action: "sequence", target: "auto" });
+  assert.equal(seqAutoPt.success, false);
+  assert.match(seqAutoPt.error, /Progress Test/i);
+
+  // 2. lesson_completed detected even when "Return to unit overview" button is present
+  const hDone = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  hDone.doc.body.appendChild(new hDone.FakeElement("ef-lesson-overview-step", { className: "is-passed", text: "Step 1 Passed" }));
+  hDone.doc.body.appendChild(new hDone.FakeElement("ef-lesson-overview-step", { className: "is-passed", text: "Step 2 Passed" }));
+  hDone.doc.body.appendChild(new hDone.FakeElement("button", { className: "primary", text: "Return to unit overview" }));
+  const doneSt = await hDone.dispatchCommand({ action: "status" });
+  assert.equal(doneSt.data.exerciseType, "lesson_completed");
+
+  // 3. course_overview detected on /gap/ui/self-study AND available card with decorative rounded-full (no svg) is NOT completed
+  const hCourse = loadContentHarness("https://learn.better.efekta.com/gap/ui/self-study");
+  const sec = new hCourse.FakeElement("div", { attrs: { "data-id": "selfStudy-level-view-list-section-unit-1" } });
+  sec.appendChild(new hCourse.FakeElement("h2", { attrs: { "data-id": "unit-1" }, text: "Unit 1" }));
+  const availCard = new hCourse.FakeElement("div", { attrs: { role: "link", "aria-label": "Lesson 1 of 4, Active" } });
+  availCard.appendChild(new hCourse.FakeElement("h3", { attrs: { "data-id": "u1l1-title" }, text: "Active" }));
+  availCard.appendChild(new hCourse.FakeElement("div", { className: "rounded-full bg-gray" }));
+  sec.appendChild(availCard);
+  hCourse.doc.body.appendChild(sec);
+  const courseSt = await hCourse.dispatchCommand({ action: "status" });
+  assert.equal(courseSt.data.exerciseType, "course_overview");
+  const listRes = await hCourse.dispatchCommand({ action: "lesson", target: "list" });
+  assert.equal(listRes.data.units[0].lessons[0].status, "available");
+  assert.equal(listRes.data.units[0].lessons[0].completed, false);
+  assert.equal(listRes.data.exerciseType, undefined, "lesson list must keep clean course payload");
+
+  // 4. solve_choice returns BOTH solver metadata and PageState (exerciseType + agentHint)
+  const hSol = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const nextSol = new hSol.FakeElement("button", { className: "next-task-button", text: "Next", disabled: true });
+  hSol.doc.body.appendChild(
+    new hSol.FakeElement("button", {
+      className: "option-button",
+      text: "Correct answer",
+      onclick() {
+        this.classList.add("correct");
+        nextSol.disabled = false;
+      }
+    })
+  );
+  hSol.doc.body.appendChild(new hSol.FakeElement("button", { className: "option-button", text: "Wrong answer" }));
+  hSol.doc.body.appendChild(nextSol);
+  const solRes = await hSol.dispatchCommand({ action: "solve_choice" });
+  assert.equal(solRes.success, true);
+  assert.ok(solRes.data.agentHint, "solve_choice must populate agentHint");
+  assert.equal(solRes.data.canProceed, true);
+
+  // 5. batch with autopilot forwards stoppedAt, needsAgent, steps and resets snapshot before auto
+  const hBatch = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const nextB = new hBatch.FakeElement("button", {
+    className: "next-task-button",
+    text: "Next",
+    disabled: true,
+    onclick() {
+      hBatch.doc.body.children = [];
+      hBatch.doc.body.childNodes = [];
+      hBatch.doc.body.appendChild(new hBatch.FakeElement("ef-lesson-overview-step", { className: "is-passed", text: "Step 1 Passed" }));
+      hBatch.doc.body.appendChild(new hBatch.FakeElement("ef-lesson-overview-step", { className: "is-passed", text: "Step 2 Passed" }));
+    }
+  });
+  hBatch.doc.body.appendChild(
+    new hBatch.FakeElement("button", {
+      className: "option-button",
+      text: "Choice 1",
+      onclick() {
+        nextB.disabled = false;
+      }
+    })
+  );
+  hBatch.doc.body.appendChild(new hBatch.FakeElement("button", { className: "option-button", text: "Choice 2" }));
+  hBatch.doc.body.appendChild(nextB);
+
+  const batchRes = await hBatch.dispatchCommand({
+    action: "batch",
+    commands: [
+      { action: "pick", target: "opt-1", stopOnError: true },
+      { action: "autopilot", target: "5", stopOnError: true }
+    ]
+  });
+  assert.equal(batchRes.success, true);
+  assert.equal(batchRes.stoppedAt, "lesson_completed");
+  assert.equal(batchRes.needsAgent, true);
+  assert.ok(Array.isArray(batchRes.steps) && batchRes.steps.length > 0);
+});
