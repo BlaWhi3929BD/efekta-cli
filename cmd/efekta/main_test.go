@@ -1,9 +1,11 @@
 package main
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -260,5 +262,111 @@ func TestDoubleDashStopsFlagParsingAndCompactFilter(t *testing.T) {
 	applyCompactFilter(resp, true)
 	if _, has := resp.Data.(map[string]interface{})["elements"]; has {
 		t.Fatal("expected applyCompactFilter to strip elements key")
+	}
+}
+
+func TestIsEfektaDaemonCmdline(t *testing.T) {
+	tests := []struct {
+		name    string
+		cmdline []byte
+		want    bool
+	}{
+		{
+			name:    "installed binary",
+			cmdline: []byte("/home/user/.local/bin/efekta\x00daemon\x00run\x00"),
+			want:    true,
+		},
+		{
+			name:    "release binary name",
+			cmdline: []byte("/tmp/efekta-linux-amd64\x00daemon\x00run\x00"),
+			want:    true,
+		},
+		{
+			name:    "windows binary name",
+			cmdline: []byte("efekta.exe\x00daemon\x00run\x00"),
+			want:    true,
+		},
+		{
+			name:    "mcp subcommand is not daemon run",
+			cmdline: []byte("/home/user/.local/bin/efekta\x00mcp\x00"),
+			want:    false,
+		},
+		{
+			name:    "status subcommand is not daemon run",
+			cmdline: []byte("/home/user/.local/bin/efekta\x00daemon\x00status\x00"),
+			want:    false,
+		},
+		{
+			name:    "unrelated process",
+			cmdline: []byte("/usr/bin/python3\x00daemon\x00run\x00"),
+			want:    false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isEfektaDaemonCmdline(tc.cmdline); got != tc.want {
+				t.Errorf("isEfektaDaemonCmdline(%q) = %v, want %v", tc.cmdline, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadDaemonLogTailFrom(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "daemon.log")
+	initial := "old error line\n"
+	if err := os.WriteFile(logPath, []byte(initial), 0600); err != nil {
+		t.Fatalf("write initial log: %v", err)
+	}
+	offset := int64(len(initial))
+	if got := readDaemonLogTailFrom(logPath, offset); got != "" {
+		t.Fatalf("expected empty delta before new writes, got %q", got)
+	}
+
+	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatalf("open append: %v", err)
+	}
+	_, _ = f.WriteString("line 1\nDaemon failed: bind: address already in use\n")
+	_ = f.Close()
+
+	if got := readDaemonLogTailFrom(logPath, offset); got != "Daemon failed: bind: address already in use" {
+		t.Fatalf("unexpected new tail: %q", got)
+	}
+
+	// If file shrinks/rotates below offset, fall back safely to start of file
+	if err := os.WriteFile(logPath, []byte("short\n"), 0600); err != nil {
+		t.Fatalf("rewrite short log: %v", err)
+	}
+	if got := readDaemonLogTailFrom(logPath, offset+100); got != "short" {
+		t.Fatalf("expected fallback tail 'short', got %q", got)
+	}
+}
+
+func TestReadPIDFileIntAndIsLocalPortInUse(t *testing.T) {
+	pidPath := filepath.Join(t.TempDir(), "daemon.pid")
+	if _, ok := readPIDFileInt(pidPath); ok {
+		t.Fatal("expected missing PID file to return false")
+	}
+	_ = os.WriteFile(pidPath, []byte("not-a-pid\n"), 0600)
+	if _, ok := readPIDFileInt(pidPath); ok {
+		t.Fatal("expected invalid PID file to return false")
+	}
+	_ = os.WriteFile(pidPath, []byte("4242\n"), 0600)
+	if pid, ok := readPIDFileInt(pidPath); !ok || pid != 4242 {
+		t.Fatalf("expected (4242, true), got (%d, %v)", pid, ok)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	if !isLocalPortInUse(port) {
+		t.Fatalf("expected listening port %s to be detected in use", port)
+	}
+	_ = ln.Close()
+	if isLocalPortInUse(port) {
+		t.Fatalf("expected closed port %s not to be detected in use", port)
 	}
 }

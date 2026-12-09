@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -62,6 +64,55 @@ func isDaemonRunning() bool {
 	return ok
 }
 
+func isLocalPortInUse(port string) bool {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func readPIDFileInt(pidPath string) (int, bool) {
+	data, err := os.ReadFile(pidPath)
+	if err != nil {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	return pid, true
+}
+
+func isEfektaDaemonCmdline(cmdline []byte) bool {
+	rawArgs := bytes.Split(cmdline, []byte{0})
+	args := make([]string, 0, len(rawArgs))
+	for _, a := range rawArgs {
+		if len(a) > 0 {
+			args = append(args, string(a))
+		}
+	}
+	if len(args) < 3 {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(args[0]))
+	if base != "efekta" && !strings.HasPrefix(base, "efekta.") && !strings.HasPrefix(base, "efekta-") {
+		return false
+	}
+	hasDaemon := false
+	hasRun := false
+	for _, arg := range args[1:] {
+		switch strings.ToLower(arg) {
+		case "daemon":
+			hasDaemon = true
+		case "run":
+			hasRun = true
+		}
+	}
+	return hasDaemon && hasRun
+}
+
 // joinCLIArgs joins trailing positional CLI arguments and trims a single matching
 // pair of outer quotes passed verbatim by shells such as Windows cmd.exe.
 func joinCLIArgs(args []string) string {
@@ -89,15 +140,22 @@ func parseScrollArgs(args []string) (string, int) {
 	return direction, amount
 }
 
-func readDaemonLogTail(logPath string) string {
+func readDaemonLogTailFrom(logPath string, offset int64) string {
 	data, err := os.ReadFile(logPath)
 	if err != nil {
 		return ""
 	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) == 0 {
+	if offset > 0 {
+		if int64(len(data)) < offset {
+			offset = 0
+		}
+		data = data[offset:]
+	}
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" {
 		return ""
 	}
+	lines := strings.Split(trimmed, "\n")
 	return strings.TrimSpace(lines[len(lines)-1])
 }
 
@@ -143,7 +201,16 @@ func ensureDaemon() error {
 	exePath := resolveExecutablePath(rawExe, os.Stat, exec.LookPath)
 
 	logPath := daemon.GetLogFilePath()
-	logFile, logErr := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if info, err := os.Stat(logPath); err == nil && info.Size() > 1<<20 {
+		_ = os.Rename(logPath, logPath+".old")
+	}
+	var startOffset int64
+	logFile, logErr := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if logErr == nil {
+		if info, err := logFile.Stat(); err == nil {
+			startOffset = info.Size()
+		}
+	}
 
 	cmd := exec.Command(exePath, "daemon", "run")
 	cmd.Stdin = nil
@@ -174,9 +241,12 @@ func ensureDaemon() error {
 				waitForBrowserConnected(HealthURL, 6000*time.Millisecond, 150*time.Millisecond)
 				return nil
 			}
-			if tail := readDaemonLogTail(logPath); tail != "" {
+			if tail := readDaemonLogTailFrom(logPath, startOffset); tail != "" {
 				if strings.Contains(tail, "address already in use") {
-					return fmt.Errorf("daemon exited during startup (%v): %s (another daemon may be hung without PID file; terminate it and retry) (log: %s)", waitErr, tail, logPath)
+					if pid, ok := readPIDFileInt(daemon.GetPIDFilePath()); ok {
+						return fmt.Errorf("daemon exited during startup (%v): %s (port %s is already in use; PID file records PID %d — it may be hung or unresponsive; run 'efekta daemon stop' or terminate it and retry) (log: %s)", waitErr, tail, daemon.WsPort, pid, logPath)
+					}
+					return fmt.Errorf("daemon exited during startup (%v): %s (another daemon or process is using port %s without a PID file; terminate it and retry) (log: %s)", waitErr, tail, daemon.WsPort, logPath)
 				}
 				return fmt.Errorf("daemon exited during startup (%v): %s (log: %s)", waitErr, tail, logPath)
 			}
@@ -188,7 +258,7 @@ func ensureDaemon() error {
 			}
 		}
 	}
-	if tail := readDaemonLogTail(logPath); tail != "" {
+	if tail := readDaemonLogTailFrom(logPath, startOffset); tail != "" {
 		return fmt.Errorf("daemon started (pid: %d) but health check timed out: %s (log: %s)", cmd.Process.Pid, tail, logPath)
 	}
 	return fmt.Errorf("daemon started (pid: %d) but health check timed out (log: %s)", cmd.Process.Pid, logPath)
@@ -817,6 +887,10 @@ func handleDaemonCmd(subCmd string, jsonOut bool) {
 				outputError(fmt.Errorf("daemon is running on port %s without a PID file (%s); stop the process manually", daemon.WsPort, daemon.GetPIDFilePath()), jsonOut)
 				os.Exit(1)
 			}
+			if isLocalPortInUse(daemon.WsPort) {
+				outputError(fmt.Errorf("no PID file found (%s), but port %s is in use by an unresponsive process; stop it manually", daemon.GetPIDFilePath(), daemon.WsPort), jsonOut)
+				os.Exit(1)
+			}
 			if jsonOut {
 				printJSON(map[string]interface{}{"success": true, "status": "already_stopped", "message": "Daemon PID file not found, may already be stopped."})
 			} else {
@@ -825,20 +899,30 @@ func handleDaemonCmd(subCmd string, jsonOut bool) {
 			return
 		}
 		pid, convErr := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
-		if !isDaemonRunning() {
-			if convErr == nil && pid > 0 {
-				daemon.ForceRemovePID(pid)
-			} else {
-				daemon.ForceRemovePID(0)
+		healthy := isDaemonRunning()
+		if !healthy {
+			if !isLocalPortInUse(daemon.WsPort) {
+				if convErr == nil && pid > 0 {
+					daemon.ForceRemovePID(pid)
+				} else {
+					daemon.ForceRemovePID(0)
+				}
+				if jsonOut {
+					printJSON(map[string]interface{}{"success": true, "status": "cleaned_stale_pid", "message": "Daemon was not running (cleaned up stale PID file)."})
+				} else {
+					fmt.Println("Daemon was not running (cleaned up stale PID file).")
+				}
+				return
 			}
-			if jsonOut {
-				printJSON(map[string]interface{}{"success": true, "status": "cleaned_stale_pid", "message": "Daemon was not running (cleaned up stale PID file)."})
-			} else {
-				fmt.Println("Daemon was not running (cleaned up stale PID file).")
+			if convErr != nil || pid <= 0 || !isConfirmedEfektaDaemonPID(pid) {
+				if convErr == nil && pid > 0 {
+					outputError(fmt.Errorf("daemon health check failed, but port %s is still in use (PID file records PID %d); verify and stop the process manually", daemon.WsPort, pid), jsonOut)
+				} else {
+					outputError(fmt.Errorf("daemon health check failed, but port %s is still in use (invalid PID in %s); stop the process manually", daemon.WsPort, daemon.GetPIDFilePath()), jsonOut)
+				}
+				os.Exit(1)
 			}
-			return
-		}
-		if convErr != nil || pid <= 0 {
+		} else if convErr != nil || pid <= 0 {
 			daemon.ForceRemovePID(0)
 			outputError(fmt.Errorf("invalid PID in file (%s)", daemon.GetPIDFilePath()), jsonOut)
 			os.Exit(1)
@@ -849,7 +933,7 @@ func handleDaemonCmd(subCmd string, jsonOut bool) {
 		}
 		stopped := false
 		for i := 0; i < 25; i++ {
-			if !isDaemonRunning() {
+			if !isLocalPortInUse(daemon.WsPort) && !isDaemonRunning() {
 				stopped = true
 				break
 			}
@@ -862,8 +946,10 @@ func handleDaemonCmd(subCmd string, jsonOut bool) {
 		daemon.ForceRemovePID(pid)
 		if jsonOut {
 			printJSON(map[string]interface{}{"success": true, "status": "stopped", "pid": pid})
-		} else {
+		} else if healthy {
 			fmt.Printf("Stopped daemon (PID %d)\n", pid)
+		} else {
+			fmt.Printf("Stopped unresponsive daemon (PID %d)\n", pid)
 		}
 
 	default:

@@ -23,3 +23,7 @@ func terminateProcess(pid int) error {
 	}
 	return proc.Kill()
 }
+
+func isConfirmedEfektaDaemonPID(pid int) bool {
+	return false
+}
