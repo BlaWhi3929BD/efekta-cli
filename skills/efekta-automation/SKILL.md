@@ -10,16 +10,16 @@ Use this skill whenever the user asks you to inspect, navigate, or complete less
 ## 5 Golden Rules for Maximum Speed & Accuracy
 
 1. **Let the program do the work first (`efekta auto`):**
-   `efekta auto --json -c` autonomously unlocks video cards (`video_stage` overlay Play click), scrolls reading cards/viewports, runs the **`> 50%` Step Activity Planner** (skipping to `Step summary` once `> 50%` pass, or speaking drills if needed), conducts avatar dialogues, submits essays, and solves all regular-lesson exercises (`multiple_choice`, `selection_gaps`, `categorize_columns` incl. distractors, `matching_pairs`, `order_dialogue`, `order_sentence`, and `Verb | Noun` tables). It stops only on Progress Tests (`progress_test_choice`), CAPTCHA (`human_verification_required`), or rare free-text blanks.
+   `efekta auto --json -c` autonomously unlocks video cards (`video_stage` overlay Play click), scrolls reading cards/viewports, runs the **`> 50%` Step Activity Planner** (skipping to `Step summary` once `> 50%` pass, or speaking drills if needed), conducts avatar dialogues, submits essays (with dynamic recipient extraction), and solves all regular-lesson exercises (`multiple_choice`, `selection_gaps`, `categorize_columns` incl. distractors, `matching_pairs`, `order_dialogue`, `order_sentence`, and `Verb | Noun` tables incl. ~90 irregular B1–C1 pairs). It stops only on Progress Tests (`progress_test_choice`), CAPTCHA (`human_verification_required`), `lesson_completed`, or rare free-text blanks.
 2. **Always end every manual exercise `batch` with `; next` (or `; auto`):**
-   Clicks Next and fast-forwards through reading cards, `"Correct answers"` review screens, `"Step passed!"` celebrations, and Lesson Overviews. Supports cross-frame `efekta batch "lesson U2L1; auto" --json -c`, `wait 2s`/`1500ms`, and `eval`.
+   Clicks Next and fast-forwards through reading cards, `"Correct answers"` review screens, `"Step passed!"` celebrations, and Lesson Overviews. Batches fail fast on unknown commands/typos, reset DOM snapshots on navigation, forward `stoppedAt`/`needsAgent`/`steps`, and support cross-frame `lesson` in any position (`efekta batch "lesson U2L1; auto" --json -c`), `wait 2s`/`1500ms`, and `eval`.
 3. **Never call `status` or `wait` manually between exercises:**
-   Every `batch`, `auto`, and `next` call automatically waits for UI locks and returns the new `PageState` (plus `steps` / `stoppedAt` on `auto`).
+   Every `batch`, `auto`, `solve`, and `next` call automatically waits for UI locks and returns the new `PageState` (plus `steps` / `stoppedAt` / `needsAgent` on `auto` and `batch ...; auto`).
 4. **Always pass `--json -c` (Compact Mode):**
-   Strips the verbose `elements` coordinate dump (saving 80% tokens) while preserving `agentHint` (`exerciseType`, `actionTemplate`, `slots`, `items`, `options`, `inputs`, `activities`) and `contextText`.
+   Strips the verbose `elements` coordinate dump (saving 80% tokens) while preserving `agentHint` (`exerciseType` incl. `course_overview`/`lesson_completed`, `actionTemplate`, `slots`, `items`, `options`, `inputs`, `activities`) and `contextText`. Use `--` before literal flag-like text.
 5. **PROGRESS TEST MANDATE ("Take the final test") & ANTI-BOT GUARD:**
-   - **TRIAL-AND-ERROR / BRUTE-FORCE (`solve *` / `auto`) ARE STRICTLY FORBIDDEN ON PROGRESS TESTS!**
-   - The engine automatically detects Progress Tests (`exerciseType: "progress_test_choice"`) and blocks `auto` and all `solve *` solvers to safeguard your exam score. Analyze the question carefully and submit with `efekta batch "pick opt-X; next" --json -c`.
+   - **TRIAL-AND-ERROR / BRUTE-FORCE (`solve *`, `auto`, `skip`, `sequence auto`) ARE STRICTLY FORBIDDEN ON PROGRESS TESTS!**
+   - The engine detects Progress Tests across frames (propagating top-tab URL into cross-origin player iframes), tags them as `exerciseType: "progress_test_choice"`, and blocks `auto`, all `solve *`, `skip`, and `sequence auto` to safeguard your exam score. Analyze the question carefully and submit with `efekta batch "pick opt-X; next" --json -c`.
    - If `human_verification_required` (Cloudflare Turnstile / reCAPTCHA) appears, STOP immediately and ask the user to complete it in the browser.
 
 ---
@@ -28,8 +28,9 @@ Use this skill whenever the user asks you to inspect, navigate, or complete less
 
 | `exerciseType` | What You See in `agentHint` | CLI Command | MCP Tool Equivalent |
 | :--- | :--- | :--- | :--- |
-| `course_overview` / dashboard | On `/gap/ui/self-study` | `efekta batch "lesson next; auto" --json -c` | `efekta_lesson(target: "next")` |
+| `course_overview` | On `/gap/ui/self-study` | `efekta batch "lesson next; auto" --json -c` | `efekta_batch(commands: "lesson next; auto")` |
 | `passive_screen` / `video_stage` / `lesson_overview` | `canProceed: true` or `stage-N` | `efekta auto --json -c` *(or `efekta next --json -c`)* | `efekta_autopilot()` |
+| `lesson_completed` | All lesson steps passed | `efekta batch "lesson next; auto" --json -c` | `efekta_lesson(target: "next")` |
 | `multiple_choice` (Lesson) | `options: ["opt-1: ...", ...]` | `efekta batch "solve choice; next" --json -c` | `efekta_solve(strategy: "choice")` |
 | **`progress_test_choice` (Final Test)** | Graded single-shot exam question | `efekta batch "pick opt-X; next" --json -c` *(Analyze carefully!)* | `efekta_batch(commands: "pick opt-X; next")` |
 | `speaking_practice` | Pronunciation drill (Stages 1–5) | `efekta skip --json -c` | `efekta_solve(strategy: "speak")` |
