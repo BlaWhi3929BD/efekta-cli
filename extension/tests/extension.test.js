@@ -477,17 +477,17 @@ function loadContentHarness(url = "https://learn.better.efekta.com/gap/ui/self-s
         getURL: (p) => `chrome-extension://test/${p}`,
         sendMessage(msg, cb) {
           runtimeSent.push(msg);
-          if (msg && msg.type === "SYNTH_TTS_B64") {
-            speakTtsCalls++;
-            if (cb) cb({ ok: true, b64: "QQ==", mime: "audio/mpeg", source: "tts" });
-            return;
-          }
           if (onMessageHook) {
             const custom = onMessageHook(msg);
             if (custom !== undefined) {
               if (cb) cb(custom);
               return;
             }
+          }
+          if (msg && msg.type === "SYNTH_TTS_B64") {
+            speakTtsCalls++;
+            if (cb) cb({ ok: true, b64: "QQ==", mime: "audio/mpeg", source: "tts" });
+            return;
           }
           if (cb) cb({ ok: true });
         },
@@ -3266,4 +3266,195 @@ test("order_dialogue cdkSort skips locked items in step count and solveOrderDial
     seqTask.children.map((c) => c.textContent.trim()),
     targetOrder
   );
+});
+
+test("speaking_avatar unlocks tap-to-answer after 3 failed speech attempts (even when TTS fails) and never blindly skips turn 1", async () => {
+  // 1. Offline TTS failure -> prepareTone triggers 3 mic submissions -> unlocks tap-to-answer -> solves both turns without skipping!
+  const h = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  h.setRuntimeHook((msg) => {
+    if (msg && msg.type === "SYNTH_TTS_B64") {
+      return { ok: false, error: "NetworkError when attempting to fetch resource." };
+    }
+    return undefined;
+  });
+
+  let turnNum = 1;
+  let micClicksTurn1 = 0;
+  let tapModeActive = false;
+  let skipClicks = 0;
+  let tonePreparedCount = 0;
+
+  const taskRoot = new h.FakeElement("ef-multiple-choice-speech-task");
+  const speechCtrl = new h.FakeElement("div", { className: "speech-action-control" });
+  let micBtn = null;
+  let nextBtn = null;
+
+  const renderTurn = () => {
+    h.doc.body.children = [];
+    h.doc.body.childNodes = [];
+    taskRoot.children = [];
+    taskRoot.childNodes = [];
+    speechCtrl.children = [];
+    speechCtrl.childNodes = [];
+    speechCtrl.classList.remove("incorrect");
+    speechCtrl.classList.remove("correct");
+
+    if (turnNum > 2) {
+      const sum = new h.FakeElement("ef-end-of-activity-summary", {
+        text: "Correct answers: 2 / 2 Activity: Passed"
+      });
+      sum.appendChild(
+        new h.FakeElement("button", {
+          className: "next-task-button",
+          text: "Next",
+          onclick() {
+            h.doc.body.children = [];
+            h.doc.body.childNodes = [];
+            h.doc.body.appendChild(new h.FakeElement("ef-lesson-overview-step", { className: "is-passed", text: "Step 1 Passed" }));
+            h.doc.body.appendChild(new h.FakeElement("ef-lesson-overview-step", { className: "is-passed", text: "Step 2 Passed" }));
+          }
+        })
+      );
+      h.doc.body.appendChild(sum);
+      return;
+    }
+
+    nextBtn = new h.FakeElement("button", {
+      className: "next-task-button",
+      text: "Next",
+      disabled: true,
+      onclick() {
+        if (!nextBtn.disabled) {
+          turnNum++;
+          renderTurn();
+        }
+      }
+    });
+
+    const skipBtn = new h.FakeElement("button", {
+      className: "skip-task-button",
+      text: "Skip",
+      onclick() {
+        skipClicks++;
+      }
+    });
+
+    const optsSpec =
+      turnNum === 1
+        ? [
+            { label: "A: Wrong answer one", correct: false },
+            { label: "B: Sounds good, let me confirm", correct: true }
+          ]
+        : [
+            { label: "A: I give up on this", correct: false },
+            { label: "B: Yes, that works for me", correct: true }
+          ];
+
+    for (const spec of optsSpec) {
+      const opt = new h.FakeElement("ef-multiple-choice-speech-task-response-option", {
+        className: "response-option",
+        text: spec.label,
+        onclick() {
+          if (!tapModeActive) return; // Ignored until 3 failed speech attempts unlock tap mode!
+          if (spec.correct) {
+            opt.classList.add("correct");
+            nextBtn.disabled = false;
+          } else {
+            opt.classList.add("incorrect");
+          }
+        }
+      });
+      taskRoot.appendChild(opt);
+    }
+
+    if (!tapModeActive) {
+      micBtn = new h.FakeElement("button", {
+        className: "audio-recorder-btn",
+        attrs: { "aria-label": "Start recording", "data-qa": "audio-record-or-play" },
+        onclick() {
+          micClicksTurn1++;
+          speechCtrl.classList.add("incorrect");
+          if (micClicksTurn1 >= 3) {
+            // 3 consecutive failed speech attempts unlock tap-to-answer mode!
+            tapModeActive = true;
+            micBtn.disabled = true;
+          }
+        }
+      });
+      speechCtrl.appendChild(micBtn);
+      taskRoot.appendChild(speechCtrl);
+    }
+
+    h.doc.body.appendChild(taskRoot);
+    h.doc.body.appendChild(skipBtn);
+    h.doc.body.appendChild(nextBtn);
+  };
+
+  // Fake MAIN-world Voice Engine bridge supporting prepareTone + arm + click + status + disarm
+  let bridgeSession = null;
+  h.doc.addEventListener("efekta:in", (ev) => {
+    const req = JSON.parse(ev.detail);
+    let reply = { reqId: req.reqId, ok: true };
+    if (req.type === "prepareTone") {
+      tonePreparedCount++;
+      reply = { reqId: req.reqId, ok: true, source: "fallback-tone", durationMs: 400 };
+    } else if (req.type === "arm") {
+      bridgeSession = null;
+      reply = { reqId: req.reqId, ok: true, id: 1 };
+    } else if (req.type === "click") {
+      const target = h.doc.querySelector(req.selector);
+      if (target) target.click();
+      bridgeSession = { stoppedByPage: true, playEndedAt: Date.now() };
+      reply = { reqId: req.reqId, ok: true };
+    } else if (req.type === "status") {
+      reply = { reqId: req.reqId, ok: true, session: bridgeSession };
+    } else if (req.type === "disarm") {
+      bridgeSession = null;
+      reply = { reqId: req.reqId, ok: true };
+    }
+    h.doc.dispatchEvent({ type: "efekta:out", detail: JSON.stringify(reply) });
+  });
+
+  renderTurn();
+
+  const res = await h.dispatchCommand({ action: "autopilot", target: "8" });
+  assert.equal(res.success, true, `autopilot failed: ${res.message}`);
+  assert.equal(turnNum, 3, "both avatar dialogue turns must be completed");
+  assert.equal(micClicksTurn1, 3, "must attempt exactly 3 speech tries to unlock tap-to-answer mode");
+  assert.ok(tonePreparedCount >= 3, "offline prepareTone fallback must run when TTS fails");
+  assert.equal(skipClicks, 0, "must NEVER skip the dialogue when tap-to-answer unlocks");
+
+  // 2. If turn 1 fails completely (mic broken AND tap mode never unlocks), executeDialogue must NOT blindly click Skip!
+  const hNoSkip = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  hNoSkip.setRuntimeHook((msg) => {
+    if (msg && msg.type === "SYNTH_TTS_B64") {
+      return { ok: false, error: "TTS unavailable" };
+    }
+    return undefined;
+  });
+  let blindSkips = 0;
+  const nsTask = new hNoSkip.FakeElement("ef-multiple-choice-speech-task");
+  nsTask.appendChild(new hNoSkip.FakeElement("ef-multiple-choice-speech-task-response-option", { className: "response-option", text: "A: Option 1" }));
+  nsTask.appendChild(new hNoSkip.FakeElement("ef-multiple-choice-speech-task-response-option", { className: "response-option", text: "B: Option 2" }));
+  nsTask.appendChild(new hNoSkip.FakeElement("button", { className: "audio-recorder-btn", attrs: { "aria-label": "Start recording" } }));
+  const nsSkip = new hNoSkip.FakeElement("button", {
+    className: "skip-task-button",
+    text: "Skip",
+    onclick() {
+      blindSkips++;
+    }
+  });
+  hNoSkip.doc.body.appendChild(nsTask);
+  hNoSkip.doc.body.appendChild(nsSkip);
+  hNoSkip.doc.addEventListener("efekta:in", (ev) => {
+    const req = JSON.parse(ev.detail);
+    hNoSkip.doc.dispatchEvent({
+      type: "efekta:out",
+      detail: JSON.stringify({ reqId: req.reqId, ok: false, error: "Web Audio unavailable" })
+    });
+  });
+
+  const nsRes = await hNoSkip.dispatchCommand({ action: "dialogue", target: "" });
+  assert.equal(nsRes.success, false);
+  assert.equal(blindSkips, 0, "must NOT blindly skip turn 1 when 0 turns have succeeded");
 });

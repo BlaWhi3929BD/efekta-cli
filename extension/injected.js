@@ -743,6 +743,40 @@
         return await prepareReference(msg.since);
       case "prepareAudio":
         return await prepareAudioB64(msg.b64, msg.source);
+      case "prepareTone": {
+        if (!OrigOfflineAudioContext && !OrigAudioContext) {
+          return { ok: false, error: "Web Audio API not available" };
+        }
+        const durSec = Math.max(0.8, Math.min(3.0, Number(msg.durationSec) || 1.2));
+        const sampleRate = 48000;
+        const length = Math.floor(sampleRate * durSec);
+        const ctx = OrigOfflineAudioContext
+          ? new OrigOfflineAudioContext(1, length, sampleRate)
+          : new OrigAudioContext();
+        const buffer = ctx.createBuffer(1, length, sampleRate);
+        const data = buffer.getChannelData(0);
+        // Generate speech-band modulated audio (220/440/880Hz + 4.5Hz syllable envelope) so VAD registers voice input
+        for (let i = 0; i < length; i++) {
+          const t = i / sampleRate;
+          const env =
+            Math.sin(Math.PI * Math.min(1, t / durSec)) *
+            (0.65 + 0.35 * Math.sin(2 * Math.PI * 4.5 * t));
+          data[i] =
+            0.25 *
+            env *
+            (Math.sin(2 * Math.PI * 220 * t) +
+              0.5 * Math.sin(2 * Math.PI * 440 * t) +
+              0.25 * Math.sin(2 * Math.PI * 880 * t));
+        }
+        prepared = {
+          buffer,
+          b64: "",
+          source: "fallback-tone",
+          durationMs: Math.round(durSec * 1000),
+          url: ""
+        };
+        return { ok: true, source: prepared.source, durationMs: prepared.durationMs };
+      }
       case "arm": {
         if (!prepared) return { ok: false, error: "No clip prepared" };
         if (!OrigAudioContext) return { ok: false, error: "Web Audio API not available" };

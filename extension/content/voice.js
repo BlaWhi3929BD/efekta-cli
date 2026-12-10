@@ -5,10 +5,12 @@
   if (!E) return;
   const {
     getClassName,
+    isCorrectClass,
     sleep,
     callVoiceBridge,
     isVisible,
     cleanText,
+    probeFastStatus,
     waitUntilUnlocked,
     dismissOverlaysIfPresent,
     simulateClick,
@@ -23,7 +25,7 @@
   } = E;
   const { elementRegistry, idToTextMap } = E.state;
 
-  async function speakSinglePhrase(customSpec = "") {
+  async function speakSinglePhrase(customSpec = "", options = {}) {
     await dismissOverlaysIfPresent();
     const log = [];
 
@@ -120,6 +122,25 @@
       // Simulate click on the chosen option card so Angular registers the selection
       await simulateClick(chosenOptionEl);
       await sleep(120);
+      // If Efekta already unlocked tap-to-answer mode, clicking the option may immediately unlock Next!
+      const tapFast = probeFastStatus();
+      if (tapFast.canAdvance || isCorrectClass(chosenOptionEl)) {
+        const tapSt = inspectState();
+        if (tapSt.canProceed) {
+          log.push(`Tap-to-answer unlocked progression immediately via "${chosenOptionText}".`);
+          return {
+            success: true,
+            accepted: true,
+            rejected: false,
+            via: "tap",
+            message: `Selected "${chosenOptionText}" via tap-to-answer mode!`,
+            spokenText: chosenOptionText,
+            source: "tap",
+            canProceed: true,
+            log
+          };
+        }
+      }
       // Strip any letter prefix ("A: ", "B: ", "C. ") so TTS speaks only the clean sentence
       targetPhrase = chosenOptionText.replace(/^[A-Z]\s*[:.)-]\s*/i, "").trim();
       log.push(`Selected dialogue option: "${chosenOptionText}" (speaking: "${targetPhrase}")`);
@@ -192,8 +213,8 @@
         await sleep(220);
       }
 
-      // Strategy 2: Synthesize clean English speech via Go Daemon (/api/tts)
-      if (!preparedClip) {
+      // Strategy 2: Synthesize clean English speech via Go Daemon (with offline fallback tone when permitted by dialogue solver)
+      if (!preparedClip && !options.forceFallbackTone) {
         log.push(`Synthesizing English TTS for: "${targetPhrase}"`);
         const ttsResp = await new Promise((resolve) => {
           chrome.runtime.sendMessage(
@@ -201,26 +222,45 @@
             (r) => resolve(r || { ok: false, error: "No response from background TTS" })
           );
         });
-        if (!ttsResp || !ttsResp.ok || !ttsResp.b64) {
+        if (ttsResp && ttsResp.ok && ttsResp.b64) {
+          const dec = await callVoiceBridge(
+            { type: "prepareAudio", b64: ttsResp.b64, source: "tts" },
+            5000
+          );
+          if (dec && dec.ok) {
+            preparedClip = dec;
+            log.push(`Prepared English TTS audio (${dec.durationMs}ms)`);
+          } else if (!options.allowFallbackTone) {
+            return {
+              success: false,
+              error: `Failed to decode TTS audio: ${(dec && dec.error) || "decode error"}`,
+              log
+            };
+          } else {
+            log.push(`TTS decode failed (${(dec && dec.error) || "decode error"}); falling back to offline speech-band clip`);
+          }
+        } else if (!options.allowFallbackTone) {
           return {
             success: false,
             error: `Failed to prepare speech audio: ${(ttsResp && ttsResp.error) || "TTS unavailable"}`,
             log
           };
+        } else {
+          log.push(`Daemon TTS unavailable (${(ttsResp && ttsResp.error) || "TTS unavailable"}); falling back to offline speech-band clip`);
         }
-        const dec = await callVoiceBridge(
-          { type: "prepareAudio", b64: ttsResp.b64, source: "tts" },
-          5000
-        );
-        if (!dec || !dec.ok) {
+      }
+
+      if (!preparedClip && (options.allowFallbackTone || options.forceFallbackTone)) {
+        const tone = await callVoiceBridge({ type: "prepareTone", durationSec: 1.2 }, 3000);
+        if (!tone || !tone.ok) {
           return {
             success: false,
-            error: `Failed to decode TTS audio: ${(dec && dec.error) || "decode error"}`,
+            error: `Failed to prepare fallback audio: ${(tone && tone.error) || "Web Audio unavailable"}`,
             log
           };
         }
-        preparedClip = dec;
-        log.push(`Prepared English TTS audio (${dec.durationMs}ms)`);
+        preparedClip = tone;
+        log.push(`Prepared offline fallback speech-band audio (${tone.durationMs}ms)`);
       }
 
       // Wait up to 4.5s for mic button to be present and enabled
@@ -257,19 +297,14 @@
         };
       }
 
-      // If mic button is in replay / "Not quite right, please try again" state, click once to reset back to ready
       const initialAria = (micEl.getAttribute("aria-label") || "").toLowerCase();
-      if (initialAria.includes("try again") || micEl.querySelector("ef-svg-replay")) {
-        log.push("Resetting mic button from replay state...");
-        await simulateClick(micEl);
-        await sleep(250);
-      }
+      const isReplayState = initialAria.includes("try again") || !!micEl.querySelector("ef-svg-replay");
 
       const clipDurMs = Math.max(1200, Number(preparedClip.durationMs) || 2200);
       const leadMs = 220;
       const tailMs = 1300;
 
-      // Arm one-shot microphone stream injection
+      // Arm one-shot microphone stream injection BEFORE clicking mic (handles replay buttons that immediately start recording!)
       const armRes = await callVoiceBridge({
         type: "arm",
         leadMs,
@@ -292,6 +327,24 @@
       const startClickRes = await callVoiceBridge({ type: "click", selector: micSelector });
       if (!startClickRes || !startClickRes.ok) {
         await simulateClick(micEl);
+      }
+      if (isReplayState) {
+        await sleep(240);
+        const vCheck = await callVoiceBridge({ type: "status" });
+        const curAria = (micEl.getAttribute("aria-label") || "").toLowerCase();
+        const curCls = getClassName(micEl).toLowerCase();
+        const startedByReplayClick =
+          !!(vCheck && vCheck.session) ||
+          curAria.includes("recording") ||
+          curCls.includes("recording") ||
+          !!micEl.querySelector(".recording, ef-svg-stop");
+        if (!startedByReplayClick) {
+          log.push("Replay click reset mic to ready; clicking once more to start recording...");
+          const secondClick = await callVoiceBridge({ type: "click", selector: micSelector });
+          if (!secondClick || !secondClick.ok) {
+            await simulateClick(micEl);
+          }
+        }
       }
       log.push(`Started speaking (${preparedClip.source}, ${clipDurMs}ms)...`);
 
@@ -389,6 +442,7 @@
               success: true,
               accepted: true,
               rejected: false,
+              micRecorded: true,
               message: `Spoke "${targetPhrase}" (${preparedClip.source}) and passed!`,
               spokenText: targetPhrase,
               source: preparedClip.source,
@@ -411,6 +465,7 @@
         success: true,
         accepted: !!endSt.canProceed,
         rejected: wasRejected,
+        micRecorded: true,
         message: `Spoke "${targetPhrase}" (${preparedClip.source})`,
         spokenText: targetPhrase,
         source: preparedClip.source,

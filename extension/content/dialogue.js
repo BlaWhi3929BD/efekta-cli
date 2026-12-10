@@ -5,11 +5,14 @@
   if (!E) return;
   const {
     getClassName,
+    isCorrectClass,
     isIncorrectClass,
     isDisabledClass,
     sleep,
     isVisible,
     cleanText,
+    probeFastStatus,
+    waitUntilUnlocked,
     dismissOverlaysIfPresent,
     simulateClick,
     simulateType,
@@ -20,6 +23,7 @@
     inspectState,
     executeAutoNext,
     speakSinglePhrase,
+    isCheckOrSubmitButton,
     solveMultipleChoice
   } = E;
 
@@ -273,8 +277,179 @@
     return meta ? resolveElement(meta.id) : null;
   }
 
+  function hasActiveMic(st) {
+    st = st || inspectState();
+    if ((st.elements || []).some((e) => e.type === "mic_btn" && !e.disabled)) {
+      return true;
+    }
+    for (const d of getAllDocs()) {
+      const btn = d.querySelector(
+        "button.audio-recorder-btn, .mic-button, [data-qa='audio-record-or-play']"
+      );
+      if (!btn || !isVisible(btn)) continue;
+      const cls = getClassName(btn).toLowerCase();
+      if (
+        btn.disabled === true ||
+        btn.getAttribute("aria-disabled") === "true" ||
+        isDisabledClass(cls)
+      ) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function findTapModeSwitchButton() {
+    for (const doc of getAllDocs()) {
+      const btns = Array.from(doc.querySelectorAll("button, [role='button']")).filter(isVisible);
+      for (const b of btns) {
+        if (b.disabled || b.getAttribute("aria-disabled") === "true") continue;
+        const cls = getClassName(b).toLowerCase();
+        if (
+          cls.includes("skip") ||
+          cls.includes("close") ||
+          cls.includes("next-task") ||
+          cls.includes("option") ||
+          cls.includes("response-option") ||
+          cls.includes("audio-recorder")
+        ) {
+          continue;
+        }
+        if (b.closest && b.closest("ef-multiple-choice-speech-task-response-option, .response-option")) {
+          continue;
+        }
+        const txt = cleanText(b);
+        if (
+          /\b(tap\s+to\s+(answer|select|choose|respond)|click\s+to\s+(answer|select|choose)|can'?t\s+speak|unable\s+to\s+speak|without\s+speak|switch\s+to\s+(tap|click|text)|choose\s+without\s+speak)\b/i.test(
+            txt
+          )
+        ) {
+          return b;
+        }
+      }
+    }
+    return null;
+  }
+
+  // Solves an avatar dialogue turn once tap-to-answer mode is active (either natively or after 3 failed speech attempts).
+  async function solveDialogueTapTurn(triedTapTexts, scenario) {
+    const switchBtn = findTapModeSwitchButton();
+    if (switchBtn) {
+      await simulateClick(switchBtn);
+      await sleep(300);
+    }
+
+    const st0 = inspectState();
+    if (st0.canProceed && !isCheckOrSubmitButton(st0)) {
+      return { success: true, tapped: true, option: null };
+    }
+
+    const opts = parseDialogueOptions(st0);
+    if (opts.length === 0) {
+      return { success: false, tapNotActive: true };
+    }
+
+    const candidates = opts
+      .filter((o) => !o.incorrect && !triedTapTexts.has(o.text.toLowerCase()))
+      .map((o) => ({ o, s: scoreDialogueOption(o.text, scenario) }))
+      .sort((a, b) => b.s - a.s)
+      .map((x) => x.o);
+    const pool = candidates.length > 0 ? candidates : opts.filter((o) => !o.incorrect);
+    if (pool.length === 0) {
+      return { success: false, tapNotActive: false };
+    }
+
+    let sawAnyGradingSignal = false;
+    for (const opt of pool) {
+      await waitUntilUnlocked(1200);
+      let choiceEl = resolveElement(opt.id) || findInteractiveByText(opt.text);
+      if (!choiceEl) continue;
+      if (choiceEl.tagName && choiceEl.tagName.toLowerCase() !== "button") {
+        const innerBtn =
+          choiceEl.querySelector && choiceEl.querySelector("button, [role='button'], [role='radio']");
+        if (innerBtn && isVisible(innerBtn)) choiceEl = innerBtn;
+      }
+
+      const hostEl =
+        (choiceEl.closest &&
+          choiceEl.closest("ef-multiple-choice-speech-task-response-option, .response-option")) ||
+        choiceEl;
+      await simulateClick(choiceEl);
+
+      let solved = false;
+      let markedWrong = false;
+      const wStart = Date.now();
+      while (Date.now() - wStart < 420) {
+        await sleep(45);
+        const fast = probeFastStatus();
+        if (fast.canAdvance) {
+          const afterSt = inspectState();
+          if (afterSt.canProceed && !isCheckOrSubmitButton(afterSt)) {
+            solved = true;
+            break;
+          }
+        }
+        if (fast.checkBtnEl) {
+          sawAnyGradingSignal = true;
+          await simulateClick(fast.checkBtnEl);
+          await sleep(160);
+          const postCheck = inspectState();
+          if (postCheck.canProceed && !isCheckOrSubmitButton(postCheck)) {
+            solved = true;
+            break;
+          }
+        }
+        if (
+          isCorrectClass(choiceEl) ||
+          isCorrectClass(hostEl) ||
+          (hostEl.querySelector && hostEl.querySelector(".correct, .is-correct"))
+        ) {
+          sawAnyGradingSignal = true;
+          solved = true;
+          break;
+        }
+        if (
+          isIncorrectClass(choiceEl) ||
+          isIncorrectClass(hostEl) ||
+          (hostEl.querySelector && hostEl.querySelector(".incorrect, .is-incorrect")) ||
+          fast.hasIncorrectFeedback
+        ) {
+          sawAnyGradingSignal = true;
+          markedWrong = true;
+          break;
+        }
+      }
+
+      if (solved) {
+        return { success: true, tapped: true, option: opt };
+      }
+      if (markedWrong) {
+        triedTapTexts.add(opt.text.toLowerCase());
+        await sleep(240);
+        await waitUntilUnlocked(1200);
+        continue;
+      }
+      const postSt = inspectState();
+      if (postSt.canProceed && !isCheckOrSubmitButton(postSt)) {
+        return { success: true, tapped: true, option: opt };
+      }
+      // If clicking produced zero DOM response at all, tap-to-answer mode is likely not unlocked yet
+      if (!sawAnyGradingSignal) {
+        return { success: false, tapNotActive: true };
+      }
+      triedTapTexts.add(opt.text.toLowerCase());
+    }
+
+    const mc = await solveMultipleChoice(80);
+    if (mc && mc.success) {
+      return { success: true, tapped: true, option: pool[0], message: mc.message };
+    }
+    return { success: false, tapNotActive: !sawAnyGradingSignal };
+  }
+
   // `dialogue [picks] [once]` - answers ALL avatar turns in one command:
-  // [click "Okay, got it"] -> wait for options -> speak option -> Next -> wait for next options ... -> summary.
+  // [click "Okay, got it"] -> wait for options -> speak option (or unlock tap-to-answer after 3 failed speech attempts) -> Next -> summary.
   // picks: comma/space separated per-turn choices (opt-2 | B | text); missing picks use a heuristic.
   async function executeDialogue(spec = "", maxDurationMs = 240000) {
     const tokens = String(spec || "").split(/[\s,]+/).filter(Boolean);
@@ -282,14 +457,24 @@
     const picks = tokens.filter((t) => !/^(once|one|1turn|auto|all)$/i.test(t));
     const turns = [];
     let scenario = "";
-    let retries = 0;
     let turnSpeechAttempts = 0;
+    let failedSpeechAttempts = 0;
+    let ttsFailureCount = 0;
+    let tapModeUnlocked = false;
+    let consecutiveFailedTurns = 0;
     let emptyOptPolls = 0;
     let lastTurnSig = "";
     const triedTapTexts = new Set();
     const triedSpeechTexts = new Set();
     const t0 = Date.now();
     const budgetMs = Math.max(15000, Number(maxDurationMs) || 240000);
+
+    const resetTurnState = () => {
+      turnSpeechAttempts = 0;
+      failedSpeechAttempts = 0;
+      triedTapTexts.clear();
+      triedSpeechTexts.clear();
+    };
 
     for (let guard = 0; guard < 60 && Date.now() - t0 < budgetMs; guard++) {
       await dismissOverlaysIfPresent();
@@ -330,14 +515,11 @@
       if (!scenario && st.contextText && st.contextText.length) scenario = st.contextText.join(" ");
 
       // 1. Advance immediately if Next button is unlocked
-      if (st.canProceed && st.nextButtonId) {
+      if (st.canProceed && !isCheckOrSubmitButton(st) && st.nextButtonId) {
         const b = resolveElement(st.nextButtonId);
         if (b) {
           emptyOptPolls = 0;
-          retries = 0;
-          turnSpeechAttempts = 0;
-          triedTapTexts.clear();
-          triedSpeechTexts.clear();
+          resetTurnState();
           await simulateClick(b);
           await sleep(500);
           continue;
@@ -412,10 +594,7 @@
 
       const curTurnSig = opts.map((o) => o.text).join("|");
       if (curTurnSig !== lastTurnSig) {
-        triedTapTexts.clear();
-        triedSpeechTexts.clear();
-        retries = 0;
-        turnSpeechAttempts = 0;
+        resetTurnState();
         lastTurnSig = curTurnSig;
       }
 
@@ -453,9 +632,38 @@
           .sort((a, b) => b.s - a.s)[0].o;
       }
 
-      const hasMic = st.elements.some((e) => e.type === "mic_btn");
-      let res = null;
-      if (hasMic) {
+      let activeMic = hasActiveMic(st);
+      const tapSwitchReady = !!findTapModeSwitchButton();
+
+      // If tap-to-answer mode is already unlocked (from 3 failed speech attempts or native tap turn), solve by tapping!
+      if (tapModeUnlocked || !activeMic || tapSwitchReady) {
+        const tapRes = await solveDialogueTapTurn(triedTapTexts, scenario);
+        if (tapRes.success) {
+          tapModeUnlocked = true;
+          consecutiveFailedTurns = 0;
+          const pickedOpt = tapRes.option || choice;
+          resetTurnState();
+          turns.push({
+            turn: turns.length + 1,
+            option: pickedOpt ? pickedOpt.id : "opt-1",
+            text: (pickedOpt && pickedOpt.text) || tapRes.message || "",
+            how: activeMic ? "tap_mode" : "solve_choice"
+          });
+        } else if (hasActiveMic(inspectState())) {
+          // Catalyst is still in speech mode on this turn: fall through to voice + 3-attempt tap unlock
+          tapModeUnlocked = false;
+          activeMic = true;
+        } else {
+          return {
+            success: false,
+            error: `Dialogue tap turn stuck after trying all ${opts.length} options`,
+            message: `Dialogue tap turn stuck after trying all ${opts.length} options`,
+            turns
+          };
+        }
+      }
+
+      if (activeMic && !tapModeUnlocked && !(inspectState().canProceed && !isCheckOrSubmitButton(inspectState()))) {
         // Wait up to 35s for avatar video to finish speaking this turn and unlock mic (lightweight DOM probe)
         const mediaWaitStart = Date.now();
         while (Date.now() - mediaWaitStart < 35000) {
@@ -479,73 +687,94 @@
           }
           await sleep(200);
         }
+
         triedSpeechTexts.add(choice.text.toLowerCase());
         turnSpeechAttempts++;
-        res = await speakSinglePhrase(choice.id);
-        const after = inspectState();
-        if (!after.canProceed) {
-          const exhaustedOptions =
-            opts.length > 0 && opts.every((o) => o.incorrect || triedSpeechTexts.has(o.text.toLowerCase()));
-          const maxAttemptsForTurn = Math.max(opts.length * 2, 4);
-          if (!res.success || exhaustedOptions) {
-            retries++;
-          }
-          if (retries > 2 || turnSpeechAttempts >= maxAttemptsForTurn) {
-            const skipBtn = findSkipButtonEl();
-            if (skipBtn) {
-              await simulateClick(skipBtn);
-              await sleep(600);
-              retries = 0;
-              turnSpeechAttempts = 0;
-              triedSpeechTexts.clear();
-              continue;
-            }
-            return {
-              success: false,
-              error: `Dialogue stopped: speech was not accepted after ${turnSpeechAttempts} attempt(s) (${res.error || res.message || "not accepted"}). Try 'speak ${choice.id}' manually.`,
-              message: `Dialogue stopped: speech was not accepted after ${turnSpeechAttempts} attempt(s) (${res.error || res.message || "not accepted"}). Try 'speak ${choice.id}' manually.`,
-              turns
-            };
-          }
-          continue;
+        const res = await speakSinglePhrase(choice.id, {
+          allowFallbackTone: true,
+          forceFallbackTone: ttsFailureCount >= 2
+        });
+        if (res && res.source === "fallback-tone") {
+          ttsFailureCount++;
         }
-        retries = 0;
-        turnSpeechAttempts = 0;
-        triedSpeechTexts.clear();
-        turns.push({ turn: turns.length + 1, option: `${choice.id} ${choice.letter}`.trim(), text: choice.text, how });
-      } else {
-        // Tap turn (multiple-choice): solve using smart choice solver with instant abort on wrong options!
-        res = await solveMultipleChoice(80);
-        if (!res.success) {
-          const untried = pool.find((o) => !triedTapTexts.has(o.text.toLowerCase()));
-          if (!untried) {
-            return {
-              success: false,
-              error: `Dialogue tap turn stuck after trying all ${opts.length} options`,
-              message: `Dialogue tap turn stuck after trying all ${opts.length} options`,
-              turns
-            };
-          }
-          triedTapTexts.add(untried.text.toLowerCase());
-          let choiceEl = resolveElement(untried.id) || findInteractiveByText(untried.text);
-          if (choiceEl && choiceEl.tagName && choiceEl.tagName.toLowerCase() !== "button") {
-            const innerBtn = choiceEl.querySelector && choiceEl.querySelector("button");
-            if (innerBtn) choiceEl = innerBtn;
-          }
-          if (choiceEl) {
-            await simulateClick(choiceEl);
-            await sleep(160);
-          }
-          turns.push({ turn: turns.length + 1, option: untried.id, text: untried.text, how: "tap_fallback" });
+        if (res && res.via === "tap") {
+          tapModeUnlocked = true;
+        }
+
+        const after = inspectState();
+        if (after.canProceed && !isCheckOrSubmitButton(after)) {
+          resetTurnState();
+          consecutiveFailedTurns = 0;
+          turns.push({
+            turn: turns.length + 1,
+            option: `${choice.id} ${choice.letter}`.trim(),
+            text: choice.text,
+            how: res && res.via === "tap" ? "tap_mode" : how
+          });
         } else {
-          triedTapTexts.clear();
-          turns.push({ turn: turns.length + 1, option: choice.id, text: res.message || choice.text, how: "solve_choice" });
+          if (res && (res.micRecorded || res.rejected || res.success)) {
+            failedSpeechAttempts++;
+          }
+
+          // After 3 consecutive failed speech attempts (or if mic disappears / tap-switch button appears),
+          // Efekta unlocks tap-to-answer mode so we can answer directly by clicking options without speech!
+          const shouldTryTapUnlock =
+            failedSpeechAttempts >= 3 ||
+            !hasActiveMic(after) ||
+            !!findTapModeSwitchButton();
+
+          if (shouldTryTapUnlock) {
+            await sleep(350);
+            const tapRes = await solveDialogueTapTurn(triedTapTexts, scenario);
+            if (tapRes.success) {
+              tapModeUnlocked = true;
+              consecutiveFailedTurns = 0;
+              const pickedOpt = tapRes.option || choice;
+              resetTurnState();
+              turns.push({
+                turn: turns.length + 1,
+                option: pickedOpt ? pickedOpt.id : choice.id,
+                text: (pickedOpt && pickedOpt.text) || tapRes.message || choice.text,
+                how: "tap_after_3_attempts"
+              });
+            } else if (tapRes.tapNotActive && turnSpeechAttempts < 5 && hasActiveMic(inspectState())) {
+              // Give up to 2 extra attempts in case Catalyst didn't count an earlier attempt toward the 3-attempt threshold
+              continue;
+            } else {
+              // Only skip a single glitched turn when earlier turns already passed; NEVER blindly skip an entire dialogue to 0%!
+              const skipBtn = findSkipButtonEl();
+              if (skipBtn && turns.length > 0 && consecutiveFailedTurns < 1) {
+                consecutiveFailedTurns++;
+                await simulateClick(skipBtn);
+                await sleep(600);
+                resetTurnState();
+                continue;
+              }
+              return {
+                success: false,
+                error: `Dialogue stopped: speech was not accepted after ${turnSpeechAttempts} attempt(s) and tap-to-answer mode did not unlock (${(res && (res.error || res.message)) || "not accepted"}).`,
+                message: `Dialogue stopped: speech was not accepted after ${turnSpeechAttempts} attempt(s) and tap-to-answer mode did not unlock (${(res && (res.error || res.message)) || "not accepted"}).`,
+                turns
+              };
+            }
+          } else {
+            // Stop cleanly if we couldn't even record on the mic after 3 tries (avoid infinite retry loop)
+            if (turnSpeechAttempts >= 5 && failedSpeechAttempts === 0) {
+              return {
+                success: false,
+                error: `Dialogue stopped: microphone could not record (${(res && (res.error || res.message)) || "mic error"}).`,
+                message: `Dialogue stopped: microphone could not record (${(res && (res.error || res.message)) || "mic error"}).`,
+                turns
+              };
+            }
+            continue;
+          }
         }
       }
 
       await sleep(150);
       const after = inspectState();
-      if (after.canProceed && after.nextButtonId) {
+      if (after.canProceed && !isCheckOrSubmitButton(after) && after.nextButtonId) {
         const b = resolveElement(after.nextButtonId);
         if (b) await simulateClick(b);
       }
