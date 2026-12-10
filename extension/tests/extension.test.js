@@ -3054,3 +3054,216 @@ test("background.js SYNTH_TTS_B64 uses WebSocket tts_request RPC (bypassing CORS
   assert.equal(httpRes.b64, "RkFMTA==");
   assert.equal(httpHits, 1);
 });
+
+test("order_dialogue cdkSort skips locked items in step count and solveOrderDialogue verifies drag without 1<->2 loop", async () => {
+  // 1. Verify injected.js cdkSort counts only unlocked items when dragging across a locked slot
+  const docListeners = new Map();
+  const dispatchedKeys = [];
+  const makeSortNode = (id, locked) => ({
+    className: "drop-list-item",
+    getAttribute: (k) => (k === "data-efekta-id" ? id : null),
+    hasAttribute: (k) => k === "tabindex",
+    querySelector: (sel) => {
+      if (locked && sel.includes("is-correct")) return { className: "is-correct" };
+      if (!locked && sel.includes("is-unassessed")) return { className: "is-unassessed" };
+      return null;
+    },
+    focus() {
+      fakeDoc.activeElement = this;
+    },
+    dispatchEvent(ev) {
+      if (ev.type === "keydown") dispatchedKeys.push(ev.key);
+      return true;
+    }
+  });
+  // 7 items: item-1 locked, item-6 locked; dragging item-7 (idx 6) to item-2 (idx 1) crosses idx 5 (locked) -> 4 ArrowUp (not 5!)
+  const sortNodes = [
+    makeSortNode("item-1", true),
+    makeSortNode("item-2", false),
+    makeSortNode("item-3", false),
+    makeSortNode("item-4", false),
+    makeSortNode("item-5", false),
+    makeSortNode("item-6", true),
+    makeSortNode("item-7", false)
+  ];
+  const fakeDoc = {
+    body: {},
+    documentElement: {},
+    activeElement: null,
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    dispatchEvent(ev) {
+      const set = docListeners.get(ev.type);
+      if (set) for (const fn of Array.from(set)) fn(ev);
+      return true;
+    },
+    querySelectorAll: (sel) => (sel === "ef-sequencing-sort-column-item" ? sortNodes : []),
+    querySelector: () => null
+  };
+  const fakeWin = {
+    location: { href: "https://lesson-player.study.better.efekta.com/" },
+    addEventListener() {}
+  };
+  fakeWin.window = fakeWin;
+  const injSandbox = {
+    window: fakeWin,
+    document: fakeDoc,
+    location: fakeWin.location,
+    navigator: {},
+    URL,
+    CustomEvent: class {
+      constructor(type, init = {}) {
+        this.type = type;
+        this.detail = init.detail;
+      }
+    },
+    KeyboardEvent: class {
+      constructor(type, init = {}) {
+        this.type = type;
+        this.key = init.key;
+      }
+    },
+    Map,
+    Set,
+    WeakMap,
+    WeakSet,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math
+  };
+  vm.runInNewContext(INJECTED_SRC, injSandbox, { filename: "injected.js" });
+  const sendInj = (msg) =>
+    new Promise((resolve) => {
+      const reqId = `cdk-${Math.random()}`;
+      const onOut = (ev) => {
+        const d = JSON.parse(ev.detail);
+        if (d.reqId === reqId) {
+          docListeners.get("efekta:out").delete(onOut);
+          resolve(d);
+        }
+      };
+      fakeDoc.addEventListener("efekta:out", onOut);
+      fakeDoc.dispatchEvent({ type: "efekta:in", detail: JSON.stringify({ ...msg, reqId }) });
+    });
+
+  // Missing srcId must return false (never default to items[0]/items[1])
+  const emptyRes = await sendInj({ type: "cdkSort", srcId: "", dstId: "item-2" });
+  assert.equal(emptyRes.result, false);
+
+  dispatchedKeys.length = 0;
+  const moveRes = await sendInj({ type: "cdkSort", srcId: "item-7", dstId: "item-2" });
+  assert.equal(moveRes.result, true);
+  assert.equal(moveRes.steps, 4, "must skip locked item-6 and send 4 ArrowUp keys instead of 5");
+  assert.equal(dispatchedKeys.filter((k) => k === "ArrowUp").length, 4);
+
+  // 2. Verify solveOrderDialogue solves 7-item list with pre-locked item-6 and transiently dropped drag
+  const hOrd = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const targetOrder = [
+    "Are there any questions?",
+    "Yes, Marta?",
+    "Great question.",
+    "Are there any other questions?",
+    "Thanks for reminding me.",
+    "If you have any questions later, send me an email.",
+    "Thanks for coming today."
+  ];
+  const initialOrder = [
+    "Thanks for coming today.",
+    "Are there any other questions?",
+    "Are there any questions?",
+    "Thanks for reminding me.",
+    "Great question.",
+    "If you have any questions later, send me an email.",
+    "Yes, Marta?"
+  ];
+  const seqTask = new hOrd.FakeElement("ef-sequencing-task");
+  initialOrder.forEach((text, idx) => {
+    const item = new hOrd.FakeElement("ef-sequencing-sort-column-item", { className: "drop-list-item" });
+    const drag = new hOrd.FakeElement("div", {
+      className: idx === 5 ? "list-item is-correct" : "cdk-drag list-item is-unassessed",
+      text
+    });
+    item.appendChild(drag);
+    seqTask.appendChild(item);
+  });
+
+  const checkBtn = new hOrd.FakeElement("button", {
+    className: "check-task-button next-task-button",
+    text: "Check",
+    disabled: true,
+    onclick() {
+      let allCorrect = true;
+      seqTask.children.forEach((child, idx) => {
+        const inner = child.children[0];
+        if (child.textContent.trim() === targetOrder[idx]) {
+          inner.classList.remove("is-unassessed");
+          inner.classList.add("is-correct");
+        } else {
+          allCorrect = false;
+        }
+      });
+      if (allCorrect) {
+        checkBtn.disabled = false;
+        checkBtn.childNodes = [];
+        checkBtn.appendText("Next");
+      } else {
+        checkBtn.disabled = true;
+      }
+    }
+  });
+
+  // Simulate Catalyst reordering where locked slots stay pinned AND drop 1 drag transiently to test retry-without-blacklist!
+  let droppedOnce = false;
+  hOrd.doc.addEventListener("efekta:in", (ev) => {
+    const req = JSON.parse(ev.detail);
+    if (req.type === "cdkSort") {
+      const srcEl = seqTask.children.find((c) => c.getAttribute("data-efekta-id") === req.srcId);
+      const dstEl = seqTask.children.find((c) => c.getAttribute("data-efekta-id") === req.dstId);
+      if (srcEl && dstEl && srcEl !== dstEl) {
+        if (!droppedOnce && srcEl.textContent.trim() === "Are there any questions?") {
+          droppedOnce = true; // Swallow first attempt (simulating post-Check animation lock)
+        } else {
+          // Move srcEl to dstEl among unlocked items while keeping locked items pinned at their indices
+          const lockedMap = new Map();
+          const unlocked = [];
+          seqTask.children.forEach((c, idx) => {
+            if (c.children[0].classList.contains("is-correct")) lockedMap.set(idx, c);
+            else unlocked.push(c);
+          });
+          const sU = unlocked.indexOf(srcEl);
+          const dU = unlocked.indexOf(dstEl);
+          if (sU !== -1 && dU !== -1) {
+            unlocked.splice(sU, 1);
+            unlocked.splice(dU, 0, srcEl);
+            const rebuilt = [];
+            let uPtr = 0;
+            for (let i = 0; i < seqTask.children.length; i++) {
+              rebuilt.push(lockedMap.has(i) ? lockedMap.get(i) : unlocked[uPtr++]);
+            }
+            seqTask.children = rebuilt;
+            seqTask.childNodes = rebuilt.slice();
+            checkBtn.disabled = false;
+          }
+        }
+      }
+      hOrd.doc.dispatchEvent({
+        type: "efekta:out",
+        detail: JSON.stringify({ reqId: req.reqId, ok: true, result: true })
+      });
+    }
+  });
+
+  hOrd.doc.body.appendChild(seqTask);
+  hOrd.doc.body.appendChild(checkBtn);
+
+  const ordRes = await hOrd.dispatchCommand({ action: "solve_order" });
+  assert.equal(ordRes.success, true, `solve_order failed: ${ordRes.message}`);
+  assert.equal(droppedOnce, true, "test must have exercised transient drag retry");
+  assert.deepEqual(
+    seqTask.children.map((c) => c.textContent.trim()),
+    targetOrder
+  );
+});

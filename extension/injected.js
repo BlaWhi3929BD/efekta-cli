@@ -783,29 +783,63 @@
       case "cdkSort": {
         const srcId = String(msg.srcId || "");
         const dstId = String(msg.dstId || "");
+        if (!srcId || !dstId) return { ok: true, result: false };
         const items = Array.from(document.querySelectorAll("ef-sequencing-sort-column-item"));
-        const s = srcId ? items.find((el) => el.getAttribute("data-efekta-id") === srcId) : items[0];
-        const d = dstId ? items.find((el) => el.getAttribute("data-efekta-id") === dstId) : items[1];
+        const s = items.find((el) => el.getAttribute("data-efekta-id") === srcId);
+        const d = items.find((el) => el.getAttribute("data-efekta-id") === dstId);
         if (!s || !d) return { ok: true, result: false };
         const sIdx = items.indexOf(s);
         const dIdx = items.indexOf(d);
         if (sIdx === -1 || dIdx === -1 || sIdx === dIdx) return { ok: true, result: false };
-        s.focus();
+        const hasClass = (el, re) => !!(el && typeof el.className === "string" && re.test(el.className));
+        const hasUnassessed = (el) =>
+          !!(el && (hasClass(el, /\bis-unassessed\b/i) || (el.querySelector && el.querySelector(".is-unassessed"))));
+        const anyUnassessed = items.some(hasUnassessed);
+        const isLocked = (el) => {
+          if (!el) return false;
+          if (hasClass(el, /\b(is-correct|correct)\b/i) || (el.querySelector && el.querySelector(".is-correct, .correct"))) {
+            return true;
+          }
+          if (anyUnassessed && !hasUnassessed(el)) return true;
+          return false;
+        };
+        if (isLocked(s)) return { ok: true, result: false };
+        // Catalyst's keyboard reorder skips locked items in a single ArrowUp/ArrowDown press,
+        // so count ONLY unlocked items traversed between sIdx and dIdx to avoid overshooting!
+        let steps = 0;
+        if (sIdx > dIdx) {
+          for (let i = dIdx; i < sIdx; i++) {
+            if (!isLocked(items[i])) steps++;
+          }
+        } else {
+          for (let i = sIdx + 1; i <= dIdx; i++) {
+            if (!isLocked(items[i])) steps++;
+          }
+        }
+        if (steps <= 0) steps = 1;
+        const focusTarget = (s.hasAttribute && s.hasAttribute("tabindex"))
+          ? s
+          : ((s.querySelector && s.querySelector("[tabindex]")) || s);
+        if (typeof focusTarget.focus === "function") focusTarget.focus();
         const dispatchKey = (k, c, code) => {
-          const active = document.activeElement;
+          const active =
+            document.activeElement &&
+            document.activeElement !== document.body &&
+            document.activeElement !== document.documentElement
+              ? document.activeElement
+              : focusTarget;
           if (!active) return;
           active.dispatchEvent(new KeyboardEvent("keydown", { key: k, code: c, keyCode: code, which: code, bubbles: true, cancelable: true }));
           active.dispatchEvent(new KeyboardEvent("keyup", { key: k, code: c, keyCode: code, which: code, bubbles: true, cancelable: true }));
         };
         dispatchKey(" ", "Space", 32);
-        const diff = sIdx - dIdx;
-        if (diff > 0) {
-          for (let k = 0; k < diff; k++) dispatchKey("ArrowUp", "ArrowUp", 38);
+        if (sIdx > dIdx) {
+          for (let k = 0; k < steps; k++) dispatchKey("ArrowUp", "ArrowUp", 38);
         } else {
-          for (let k = 0; k < Math.abs(diff); k++) dispatchKey("ArrowDown", "ArrowDown", 40);
+          for (let k = 0; k < steps; k++) dispatchKey("ArrowDown", "ArrowDown", 40);
         }
         dispatchKey(" ", "Space", 32);
-        return { ok: true, result: true };
+        return { ok: true, result: true, steps };
       }
       case "triggerZoneInput": {
         const efId = String(msg.efId || "");

@@ -793,34 +793,56 @@
       };
     }
 
+    const countLocked = () => getSortItems().filter((el) => !isItemUnlocked(el)).length;
+
     const clickCheckBtn = async () => {
       const btn = findCheckBtn();
-      if (btn && !btn.disabled) {
-        await simulateClick(btn);
-        await sleep(260);
-        await waitUntilUnlocked(1200);
-        return true;
+      if (!btn || btn.disabled) return false;
+      const beforeLocked = countLocked();
+      await simulateClick(btn);
+      const wStart = Date.now();
+      while (Date.now() - wStart < 450) {
+        await sleep(50);
+        const curBtn = findCheckBtn();
+        if (countLocked() > beforeLocked || !curBtn || curBtn.disabled) {
+          break;
+        }
+        const stNow = inspectState();
+        if (stNow.canProceed && !isCheckOrSubmitButton(stNow)) {
+          return true;
+        }
       }
-      return false;
+      await sleep(160);
+      await waitUntilUnlocked(1200);
+      return true;
     };
 
     // Ensure data-efekta-id attributes are assigned before any cdkSort drag
     inspectState();
 
-    // Initial check: if Check is disabled before any drag, swap the last two items to enable Check
+    // Initial check: if Check is disabled before any drag, drag the last two UNLOCKED items to enable Check
     let checkedInit = await clickCheckBtn();
     if (!checkedInit) {
       inspectState();
       const initItems = getSortItems();
-      if (initItems.length >= 2 && !(inspectState().canProceed && !isCheckOrSubmitButton(inspectState()))) {
-        await simulateDragAndDrop(initItems[initItems.length - 1], initItems[initItems.length - 2]);
-        await sleep(160);
+      const initUnlocked = [];
+      for (let idx = 0; idx < initItems.length; idx++) {
+        if (isItemUnlocked(initItems[idx])) initUnlocked.push(idx);
+      }
+      if (initUnlocked.length >= 2 && !(inspectState().canProceed && !isCheckOrSubmitButton(inspectState()))) {
+        const srcIdx = initUnlocked[initUnlocked.length - 1];
+        const dstIdx = initUnlocked[initUnlocked.length - 2];
+        await simulateDragAndDrop(initItems[srcIdx], initItems[dstIdx]);
+        await sleep(180);
         await clickCheckBtn();
       }
     }
 
     let moves = 0;
-    for (let round = 0; round < 28; round++) {
+    let consecutiveNoMove = 0;
+    const exhaustedPositions = new Set();
+
+    for (let round = 0; round < 36; round++) {
       await waitUntilUnlocked(1200);
       const st = inspectState();
       if (st.canProceed && !isCheckOrSubmitButton(st)) {
@@ -834,72 +856,105 @@
       const items = getSortItems();
       if (items.length < 2) break;
 
-      const firstUnlockedIdx = items.findIndex(isItemUnlocked);
-      if (firstUnlockedIdx === -1 || firstUnlockedIdx >= items.length - 1) {
+      const unlockedIndices = [];
+      for (let idx = 0; idx < items.length; idx++) {
+        if (isItemUnlocked(items[idx])) unlockedIndices.push(idx);
+      }
+      if (unlockedIndices.length <= 1) {
         await clickCheckBtn();
         break;
       }
 
-      if (!triedByPos.has(firstUnlockedIdx)) triedByPos.set(firstUnlockedIdx, new Set());
-      const triedAtPos = triedByPos.get(firstUnlockedIdx);
-      const curTopText = cleanText(items[firstUnlockedIdx]).toLowerCase();
-      if (curTopText) triedAtPos.add(curTopText);
-
-      // Pick the first candidate below firstUnlockedIdx that hasn't been tried at firstUnlockedIdx yet
+      // Select the first unlocked position that still has untried unlocked candidates below it.
+      // Never fall back to endlessly swapping items[0] <-> items[1] once all candidates at posIdx were tried!
+      let targetPosIdx = -1;
       let candIdx = -1;
-      for (let k = firstUnlockedIdx + 1; k < items.length; k++) {
-        if (isItemUnlocked(items[k]) && !triedAtPos.has(cleanText(items[k]).toLowerCase())) {
-          candIdx = k;
-          break;
-        }
-      }
-      if (candIdx === -1) {
-        for (let k = firstUnlockedIdx + 1; k < items.length; k++) {
-          if (!triedAtPos.has(cleanText(items[k]).toLowerCase())) {
+      for (const posIdx of unlockedIndices) {
+        if (exhaustedPositions.has(posIdx)) continue;
+        if (!triedByPos.has(posIdx)) triedByPos.set(posIdx, new Set());
+        const triedAtPos = triedByPos.get(posIdx);
+        const curTopText = cleanText(items[posIdx]).toLowerCase();
+        if (curTopText) triedAtPos.add(curTopText);
+
+        for (const k of unlockedIndices) {
+          if (k <= posIdx) continue;
+          const kText = cleanText(items[k]).toLowerCase();
+          if (kText && !triedAtPos.has(kText)) {
+            targetPosIdx = posIdx;
             candIdx = k;
             break;
           }
         }
+        if (candIdx !== -1) break;
+        exhaustedPositions.add(posIdx);
       }
-      if (candIdx === -1) {
-        for (let k = firstUnlockedIdx + 1; k < items.length; k++) {
-          if (isItemUnlocked(items[k])) {
-            candIdx = k;
-            break;
-          }
-        }
-      }
-      if (candIdx === -1) break;
+      if (targetPosIdx === -1 || candIdx === -1) break;
 
       const candText = cleanText(items[candIdx]).toLowerCase();
-      if (candText) triedAtPos.add(candText);
+      let movedIntoTarget = false;
 
-      // Perform an exact transposition (swap) ONLY when an intermediate item between firstUnlockedIdx and candIdx is locked;
-      // otherwise a single upward drag from candIdx to firstUnlockedIdx never disturbs locked items below candIdx!
-      let hasIntermediateLocked = false;
-      for (let m = firstUnlockedIdx + 1; m < candIdx; m++) {
-        if (!isItemUnlocked(items[m])) {
-          hasIntermediateLocked = true;
+      // Drag candidate into targetPosIdx and VERIFY it actually landed there before marking it tried!
+      for (let dragTry = 0; dragTry < 2; dragTry++) {
+        inspectState();
+        const curItems = getSortItems();
+        let liveCandIdx = candIdx;
+        if (!curItems[liveCandIdx] || cleanText(curItems[liveCandIdx]).toLowerCase() !== candText) {
+          liveCandIdx = curItems.findIndex(
+            (el, i) => i > targetPosIdx && isItemUnlocked(el) && cleanText(el).toLowerCase() === candText
+          );
+        }
+        if (liveCandIdx === -1 || !curItems[targetPosIdx]) break;
+        const lockedBetweenBefore = [];
+        for (let m = targetPosIdx + 1; m < liveCandIdx; m++) {
+          if (!isItemUnlocked(curItems[m])) {
+            lockedBetweenBefore.push([m, cleanText(curItems[m]).toLowerCase()]);
+          }
+        }
+        await simulateDragAndDrop(curItems[liveCandIdx], curItems[targetPosIdx]);
+        moves++;
+        await sleep(140);
+
+        const afterItems = getSortItems();
+        if (
+          afterItems[targetPosIdx] &&
+          cleanText(afterItems[targetPosIdx]).toLowerCase() === candText
+        ) {
+          // If a non-pinned drag implementation shifted a locked item in between, restore it via exact transposition
+          const lockedShifted = lockedBetweenBefore.some(
+            ([m, txt]) => !afterItems[m] || cleanText(afterItems[m]).toLowerCase() !== txt
+          );
+          if (lockedShifted && afterItems[targetPosIdx + 1] && afterItems[liveCandIdx]) {
+            inspectState();
+            const curItems2 = getSortItems();
+            if (curItems2[targetPosIdx + 1] && curItems2[liveCandIdx]) {
+              await simulateDragAndDrop(curItems2[targetPosIdx + 1], curItems2[liveCandIdx]);
+              moves++;
+              await sleep(120);
+            }
+          }
+          movedIntoTarget = true;
           break;
         }
+        // Drag may have been swallowed during Catalyst post-Check animation; wait and retry once
+        await sleep(280);
+        await waitUntilUnlocked(1200);
       }
 
-      inspectState();
-      const curItems1 = getSortItems();
-      if (!curItems1[candIdx] || !curItems1[firstUnlockedIdx]) break;
-      await simulateDragAndDrop(curItems1[candIdx], curItems1[firstUnlockedIdx]);
-      moves++;
-      await sleep(120);
-      if (hasIntermediateLocked && candIdx > firstUnlockedIdx + 1) {
-        inspectState();
-        const curItems2 = getSortItems();
-        if (curItems2[firstUnlockedIdx + 1] && curItems2[candIdx]) {
-          await simulateDragAndDrop(curItems2[firstUnlockedIdx + 1], curItems2[candIdx]);
-          moves++;
-          await sleep(120);
+      if (!movedIntoTarget) {
+        consecutiveNoMove++;
+        if (consecutiveNoMove >= 3) break;
+        continue;
+      }
+      consecutiveNoMove = 0;
+
+      const prevLocked = countLocked();
+      const checked = await clickCheckBtn();
+      if (checked) {
+        if (candText) triedByPos.get(targetPosIdx).add(candText);
+        if (countLocked() > prevLocked) {
+          exhaustedPositions.clear();
         }
       }
-      await clickCheckBtn();
     }
 
     const endSt = inspectState();
