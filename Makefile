@@ -20,7 +20,7 @@ test:
 
 install: build
 	@mkdir -p $(TARGET_DIR)
-	@if [ -x "$(TARGET_DIR)/$(BINARY_NAME)" ]; then "$(TARGET_DIR)/$(BINARY_NAME)" daemon stop >/dev/null 2>&1 || true; fi
+	@"$(BUILD_DIR)/$(BINARY_NAME)" daemon stop >/dev/null 2>&1 || true
 	@rm -f $(TARGET_DIR)/$(BINARY_NAME)
 	cp -f $(BUILD_DIR)/$(BINARY_NAME) $(TARGET_DIR)/$(BINARY_NAME)
 	@chmod +x $(TARGET_DIR)/$(BINARY_NAME)

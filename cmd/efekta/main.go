@@ -246,7 +246,7 @@ func ensureDaemon() error {
 					if pid, ok := readPIDFileInt(daemon.GetPIDFilePath()); ok {
 						return fmt.Errorf("daemon exited during startup (%v): %s (port %s is already in use; PID file records PID %d — it may be hung or unresponsive; run 'efekta daemon stop' or terminate it and retry) (log: %s)", waitErr, tail, daemon.WsPort, pid, logPath)
 					}
-					return fmt.Errorf("daemon exited during startup (%v): %s (another daemon or process is using port %s without a PID file; terminate it and retry) (log: %s)", waitErr, tail, daemon.WsPort, logPath)
+					return fmt.Errorf("daemon exited during startup (%v): %s (another daemon or process is using port %s without a PID file; run 'efekta daemon stop' or terminate it and retry) (log: %s)", waitErr, tail, daemon.WsPort, logPath)
 				}
 				return fmt.Errorf("daemon exited during startup (%v): %s (log: %s)", waitErr, tail, logPath)
 			}
@@ -883,19 +883,26 @@ func handleDaemonCmd(subCmd string, jsonOut bool) {
 	case "stop":
 		pidBytes, err := os.ReadFile(daemon.GetPIDFilePath())
 		if err != nil {
-			if isDaemonRunning() {
-				outputError(fmt.Errorf("daemon is running on port %s without a PID file (%s); stop the process manually", daemon.WsPort, daemon.GetPIDFilePath()), jsonOut)
+			healthy := isDaemonRunning()
+			portInUse := healthy || isLocalPortInUse(daemon.WsPort)
+			if !portInUse {
+				if jsonOut {
+					printJSON(map[string]interface{}{"success": true, "status": "already_stopped", "message": "Daemon PID file not found, may already be stopped."})
+				} else {
+					fmt.Println("Daemon PID file not found, may already be stopped.")
+				}
+				return
+			}
+			orphanPIDs := findConfirmedEfektaDaemonPIDs()
+			if len(orphanPIDs) == 0 {
+				if healthy {
+					outputError(fmt.Errorf("daemon is running on port %s without a PID file (%s); stop the process manually", daemon.WsPort, daemon.GetPIDFilePath()), jsonOut)
+				} else {
+					outputError(fmt.Errorf("no PID file found (%s), but port %s is in use by an unresponsive process; stop it manually", daemon.GetPIDFilePath(), daemon.WsPort), jsonOut)
+				}
 				os.Exit(1)
 			}
-			if isLocalPortInUse(daemon.WsPort) {
-				outputError(fmt.Errorf("no PID file found (%s), but port %s is in use by an unresponsive process; stop it manually", daemon.GetPIDFilePath(), daemon.WsPort), jsonOut)
-				os.Exit(1)
-			}
-			if jsonOut {
-				printJSON(map[string]interface{}{"success": true, "status": "already_stopped", "message": "Daemon PID file not found, may already be stopped."})
-			} else {
-				fmt.Println("Daemon PID file not found, may already be stopped.")
-			}
+			stopConfirmedDaemonPIDs(orphanPIDs, false, 0, "daemon without PID file", jsonOut)
 			return
 		}
 		pid, convErr := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
@@ -915,6 +922,14 @@ func handleDaemonCmd(subCmd string, jsonOut bool) {
 				return
 			}
 			if convErr != nil || pid <= 0 || !isConfirmedEfektaDaemonPID(pid) {
+				if orphanPIDs := findConfirmedEfektaDaemonPIDs(); len(orphanPIDs) > 0 {
+					stalePID := 0
+					if convErr == nil && pid > 0 {
+						stalePID = pid
+					}
+					stopConfirmedDaemonPIDs(orphanPIDs, true, stalePID, "unresponsive daemon", jsonOut)
+					return
+				}
 				if convErr == nil && pid > 0 {
 					outputError(fmt.Errorf("daemon health check failed, but port %s is still in use (PID file records PID %d); verify and stop the process manually", daemon.WsPort, pid), jsonOut)
 				} else {
@@ -927,34 +942,62 @@ func handleDaemonCmd(subCmd string, jsonOut bool) {
 			outputError(fmt.Errorf("invalid PID in file (%s)", daemon.GetPIDFilePath()), jsonOut)
 			os.Exit(1)
 		}
-		if err := terminateProcess(pid); err != nil {
-			outputError(fmt.Errorf("failed to stop daemon (PID %d): %w", pid, err), jsonOut)
-			os.Exit(1)
+		label := "daemon"
+		if !healthy {
+			label = "unresponsive daemon"
 		}
-		stopped := false
-		for i := 0; i < 25; i++ {
-			if !isLocalPortInUse(daemon.WsPort) && !isDaemonRunning() {
-				stopped = true
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		if !stopped {
-			outputError(fmt.Errorf("daemon (PID %d) did not stop within timeout; stop the process manually", pid), jsonOut)
-			os.Exit(1)
-		}
-		daemon.ForceRemovePID(pid)
-		if jsonOut {
-			printJSON(map[string]interface{}{"success": true, "status": "stopped", "pid": pid})
-		} else if healthy {
-			fmt.Printf("Stopped daemon (PID %d)\n", pid)
-		} else {
-			fmt.Printf("Stopped unresponsive daemon (PID %d)\n", pid)
-		}
+		stopConfirmedDaemonPIDs([]int{pid}, true, pid, label, jsonOut)
 
 	default:
 		outputError(fmt.Errorf("unknown daemon subcommand %q (usage: efekta daemon [run|status|stop])", subCmd), jsonOut)
 		os.Exit(1)
+	}
+}
+
+func stopConfirmedDaemonPIDs(pids []int, removePIDFile bool, pidFileExpected int, label string, jsonOut bool) {
+	var lastErr error
+	for _, p := range pids {
+		if err := terminateProcess(p); err != nil {
+			lastErr = err
+		}
+	}
+	stopped := false
+	for i := 0; i < 25; i++ {
+		if !isLocalPortInUse(daemon.WsPort) && !isDaemonRunning() {
+			stopped = true
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !stopped {
+		if len(pids) == 1 {
+			if lastErr != nil {
+				outputError(fmt.Errorf("failed to stop %s (PID %d): %w", label, pids[0], lastErr), jsonOut)
+			} else {
+				outputError(fmt.Errorf("%s (PID %d) did not stop within timeout; stop the process manually", label, pids[0]), jsonOut)
+			}
+		} else if lastErr != nil {
+			outputError(fmt.Errorf("failed to stop %s (PIDs %v): %w", label, pids, lastErr), jsonOut)
+		} else {
+			outputError(fmt.Errorf("%s (PIDs %v) did not stop within timeout; stop the process manually", label, pids), jsonOut)
+		}
+		os.Exit(1)
+	}
+	if removePIDFile {
+		daemon.ForceRemovePID(pidFileExpected)
+	}
+	if jsonOut {
+		if len(pids) == 1 {
+			printJSON(map[string]interface{}{"success": true, "status": "stopped", "pid": pids[0]})
+		} else {
+			printJSON(map[string]interface{}{"success": true, "status": "stopped", "pids": pids})
+		}
+		return
+	}
+	if len(pids) == 1 {
+		fmt.Printf("Stopped %s (PID %d)\n", label, pids[0])
+	} else {
+		fmt.Printf("Stopped %s (PIDs %v)\n", label, pids)
 	}
 }
 

@@ -27,3 +27,7 @@ func terminateProcess(pid int) error {
 func isConfirmedEfektaDaemonPID(pid int) bool {
 	return false
 }
+
+func findConfirmedEfektaDaemonPIDs() []int {
+	return nil
+}

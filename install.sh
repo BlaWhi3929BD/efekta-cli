@@ -93,10 +93,8 @@ echo -e "✓ Built ${GREEN}$SCRIPT_DIR/bin/$BIN_NAME${NC}"
 
 # 4. Install into ~/.local/bin
 mkdir -p "$TARGET_DIR"
-if [ -x "$TARGET_DIR/$BIN_NAME" ]; then
-  echo -e "Stopping any running ${BIN_NAME} daemon before updating..."
-  "$TARGET_DIR/$BIN_NAME" daemon stop >/dev/null 2>&1 || true
-fi
+echo -e "Stopping any running ${BIN_NAME} daemon before updating..."
+"$SCRIPT_DIR/bin/$BIN_NAME" daemon stop >/dev/null 2>&1 || true
 rm -f "$TARGET_DIR/$BIN_NAME"
 cp -f "$SCRIPT_DIR/bin/$BIN_NAME" "$TARGET_DIR/$BIN_NAME"
 chmod +x "$TARGET_DIR/$BIN_NAME"

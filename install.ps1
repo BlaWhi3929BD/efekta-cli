@@ -89,7 +89,7 @@ if (Test-Path $installedExe) {
     $prevEAP = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        & $installedExe daemon stop 2>$null | Out-Null
+        & $exePath daemon stop 2>$null | Out-Null
     } finally {
         $ErrorActionPreference = $prevEAP
     }

@@ -370,3 +370,12 @@ func TestReadPIDFileIntAndIsLocalPortInUse(t *testing.T) {
 		t.Fatalf("expected closed port %s not to be detected in use", port)
 	}
 }
+
+func TestFindConfirmedEfektaDaemonPIDsExcludesSelf(t *testing.T) {
+	self := os.Getpid()
+	for _, pid := range findConfirmedEfektaDaemonPIDs() {
+		if pid == self {
+			t.Fatalf("findConfirmedEfektaDaemonPIDs returned current test PID %d", self)
+		}
+	}
+}

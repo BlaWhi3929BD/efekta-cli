@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"syscall"
 )
 
@@ -30,4 +31,26 @@ func isConfirmedEfektaDaemonPID(pid int) bool {
 		return false
 	}
 	return isEfektaDaemonCmdline(data)
+}
+
+func findConfirmedEfektaDaemonPIDs() []int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	self := os.Getpid()
+	var pids []int
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 0 || pid == self {
+			continue
+		}
+		if isConfirmedEfektaDaemonPID(pid) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
 }
