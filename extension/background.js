@@ -7,6 +7,8 @@ let reconnectTimer = null;
 let heartbeatTimer = null;
 const tabFrames = new Map(); // tabId -> Map(frameId -> { url, isLessonPlayer, isTop })
 const tabActiveFrames = new Map(); // tabId -> active frameId
+const pendingWsTTS = new Map(); // reqId -> { resolve, timer }
+let wsTTSSeq = 0;
 
 function log(...args) {
   console.log("[Efekta-Daemon-Bridge]", ...args);
@@ -293,6 +295,54 @@ function safeWsSend(socket, payload) {
   } catch (_) {
     return false;
   }
+}
+
+function rejectAllPendingWsTTS(errorMsg) {
+  for (const [id, entry] of pendingWsTTS.entries()) {
+    clearTimeout(entry.timer);
+    pendingWsTTS.delete(id);
+    try {
+      entry.resolve({ success: false, error: errorMsg, _wsTransportError: true });
+    } catch (_) {}
+  }
+}
+
+// Request TTS or remote audio proxy from Go daemon via open WebSocket first (immune to Firefox/Chrome MV3 CORS & PNA),
+// falling back to HTTP POST /api/tts if WebSocket is unavailable.
+async function requestDaemonTTS(payload, timeoutMs = 20000) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    const wsResult = await new Promise((resolve) => {
+      const id = `tts-${Date.now()}-${++wsTTSSeq}`;
+      const timer = setTimeout(() => {
+        pendingWsTTS.delete(id);
+        resolve({ success: false, error: "TTS WebSocket request timed out", _wsTransportError: true });
+      }, timeoutMs);
+      pendingWsTTS.set(id, { resolve, timer });
+      const sent = safeWsSend(ws, Object.assign({ type: "tts_request", id }, payload));
+      if (!sent) {
+        clearTimeout(timer);
+        pendingWsTTS.delete(id);
+        resolve({ success: false, error: "WebSocket send failed", _wsTransportError: true });
+      }
+    });
+    if (wsResult && !wsResult._wsTransportError) {
+      return wsResult;
+    }
+  }
+
+  const resp = await fetchWithTimeout(
+    DAEMON_TTS_URL,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Efekta-Client": "efekta-cli"
+      },
+      body: JSON.stringify(payload)
+    },
+    timeoutMs
+  );
+  return await resp.json();
 }
 
 // Find tab where Efekta is open (prefers active tab in current window if multiple exist)
@@ -706,6 +756,14 @@ function connectDaemon() {
         return;
       }
 
+      if (req.type === "tts_response" && req.id && pendingWsTTS.has(req.id)) {
+        const pending = pendingWsTTS.get(req.id);
+        clearTimeout(pending.timer);
+        pendingWsTTS.delete(req.id);
+        pending.resolve(req);
+        return;
+      }
+
       if (req.action === "ping") {
         await sendStatusUpdate("pong");
         return;
@@ -1024,6 +1082,7 @@ function connectDaemon() {
 
     socket.onclose = () => {
       if (ws !== socket) return;
+      rejectAllPendingWsTTS("Daemon WebSocket disconnected");
       if (heartbeatTimer) {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
@@ -1199,19 +1258,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       } catch (e) {
         // Fallback through local Go daemon proxy (validates redirect hops + pins public IPs)
         try {
-          const dResp = await fetchWithTimeout(
-            DAEMON_TTS_URL,
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "X-Efekta-Client": "efekta-cli"
-              },
-              body: JSON.stringify({ url: msg.url })
-            },
-            10000
-          );
-          const data = await dResp.json();
+          const data = await requestDaemonTTS({ url: msg.url }, 10000);
           if (data && data.success && data.audioBase64) {
             sendResponse({ ok: true, b64: data.audioBase64, mime: data.mime || "audio/mpeg" });
             return;
@@ -1223,26 +1270,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  // Synthesize English speech via Go daemon /api/tts for Voice Engine
+  // Synthesize English speech via Go daemon (WebSocket RPC primary, HTTP /api/tts fallback)
   if (msg && msg.type === "SYNTH_TTS_B64" && msg.text) {
     (async () => {
       try {
-        const resp = await fetchWithTimeout(
-          DAEMON_TTS_URL,
+        const data = await requestDaemonTTS(
           {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Efekta-Client": "efekta-cli"
-            },
-            body: JSON.stringify({
-              text: msg.text,
-              lang: msg.lang || "en"
-            })
+            text: msg.text,
+            lang: msg.lang || "en"
           },
           20000
         );
-        const data = await resp.json();
         if (data && data.success && data.audioBase64) {
           sendResponse({
             ok: true,

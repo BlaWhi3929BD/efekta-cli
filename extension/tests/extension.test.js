@@ -1093,7 +1093,9 @@ function loadBackgroundHarness(opts = {}) {
       if (this.readyState !== FakeWebSocket.OPEN) {
         throw new Error("WebSocket is not open");
       }
-      this.sent.push(JSON.parse(data));
+      const parsed = JSON.parse(data);
+      this.sent.push(parsed);
+      if (opts.onWsSend) opts.onWsSend(parsed, this);
     }
     close() {
       this.readyState = FakeWebSocket.CLOSED;
@@ -2998,4 +3000,57 @@ test("Stage 6 modularization: all content modules export functions cleanly, back
     .filter(([, v]) => v === undefined)
     .map(([k]) => k);
   assert.deepEqual(undefinedExports, [], "no module export may be undefined");
+});
+
+test("background.js SYNTH_TTS_B64 uses WebSocket tts_request RPC (bypassing CORS/PNA) with HTTP fallback", async () => {
+  // 1. Primary path: WebSocket OPEN -> sends tts_request over WS and never calls fetch()
+  const hWs = loadBackgroundHarness({
+    onWsSend(msg, sock) {
+      if (msg.type === "tts_request") {
+        setTimeout(() => {
+          sock.onmessage({
+            data: JSON.stringify({
+              type: "tts_response",
+              id: msg.id,
+              success: true,
+              audioBase64: "SUQzAw==",
+              mime: "audio/mpeg",
+              source: "tts"
+            })
+          });
+        }, 5);
+      }
+    },
+    onFetch() {
+      throw new Error("NetworkError when attempting to fetch resource.");
+    }
+  });
+
+  const wsRes = await hWs.sendRuntimeMessage({ type: "SYNTH_TTS_B64", text: "Hello there", lang: "en" });
+  assert.equal(wsRes.ok, true);
+  assert.equal(wsRes.b64, "SUQzAw==");
+  assert.equal(hWs.fetchCalls.length, 0, "should use WebSocket RPC instead of HTTP fetch when WS is open");
+
+  // 2. Fallback path: WebSocket CLOSED -> falls back to HTTP POST /api/tts
+  let httpHits = 0;
+  const hHttp = loadBackgroundHarness({
+    onFetch(url, init) {
+      httpHits++;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          audioBase64: "RkFMTA==",
+          mime: "audio/mpeg",
+          source: "tts"
+        })
+      };
+    }
+  });
+  hHttp.FakeWebSocket.lastInstance.readyState = 3; // CLOSED
+  const httpRes = await hHttp.sendRuntimeMessage({ type: "SYNTH_TTS_B64", text: "Fallback", lang: "en" });
+  assert.equal(httpRes.ok, true);
+  assert.equal(httpRes.b64, "RkFMTA==");
+  assert.equal(httpHits, 1);
 });

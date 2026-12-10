@@ -528,18 +528,69 @@ func FetchRemoteAudioContext(parentCtx context.Context, rawURL string) ([]byte, 
 	return data, mimeType, nil
 }
 
+func processTTSRequest(ctx context.Context, req ttsRequest) ttsResponse {
+	if req.URL != "" {
+		data, mimeType, err := FetchRemoteAudioContext(ctx, req.URL)
+		if err != nil {
+			return ttsResponse{Success: false, Error: err.Error()}
+		}
+		return ttsResponse{
+			Success:     true,
+			AudioBase64: base64.StdEncoding.EncodeToString(data),
+			Mime:        mimeType,
+			Source:      "reference-url",
+		}
+	}
+
+	audioBytes, err := SynthesizeTTSContext(ctx, req.Text, req.Lang)
+	if err != nil {
+		return ttsResponse{Success: false, Error: err.Error()}
+	}
+	return ttsResponse{
+		Success:     true,
+		AudioBase64: base64.StdEncoding.EncodeToString(audioBytes),
+		Mime:        "audio/mpeg",
+		Source:      "tts",
+	}
+}
+
 func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 	if !IsAllowedHost(r.Host) {
 		http.Error(w, "Forbidden host", http.StatusForbidden)
 		return
 	}
+
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		if !IsAllowedWSOrigin(origin) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Vary", "Origin")
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Access-Control-Request-Private-Network")), "true") {
+			w.Header().Set("Access-Control-Allow-Private-Network", "true")
+		}
+	}
+
+	if r.Method == http.MethodOptions {
+		if origin == "" {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, "+ClientHeader)
+		w.Header().Set("Access-Control-Max-Age", "600")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
 	// Allow both CLI (no Origin + X-Efekta-Client) and browser extension (moz-extension:// / chrome-extension://)
-	origin := r.Header.Get("Origin")
 	if !IsAllowedWSOrigin(origin) || r.Header.Get(ClientHeader) != ClientValue {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
@@ -553,32 +604,5 @@ func (s *Server) handleTTS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-
-	if req.URL != "" {
-		data, mime, err := FetchRemoteAudioContext(r.Context(), req.URL)
-		if err != nil {
-			_ = json.NewEncoder(w).Encode(ttsResponse{Success: false, Error: err.Error()})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(ttsResponse{
-			Success:     true,
-			AudioBase64: base64.StdEncoding.EncodeToString(data),
-			Mime:        mime,
-			Source:      "reference-url",
-		})
-		return
-	}
-
-	audioBytes, err := SynthesizeTTSContext(r.Context(), req.Text, req.Lang)
-	if err != nil {
-		_ = json.NewEncoder(w).Encode(ttsResponse{Success: false, Error: err.Error()})
-		return
-	}
-
-	_ = json.NewEncoder(w).Encode(ttsResponse{
-		Success:     true,
-		AudioBase64: base64.StdEncoding.EncodeToString(audioBytes),
-		Mime:        "audio/mpeg",
-		Source:      "tts",
-	})
+	_ = json.NewEncoder(w).Encode(processTTSRequest(r.Context(), req))
 }

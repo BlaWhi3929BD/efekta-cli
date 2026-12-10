@@ -621,3 +621,101 @@ func TestHandleTTSAuthSSRFAndContextCancel(t *testing.T) {
 		t.Error("expected canceled context error from FetchRemoteAudioContext")
 	}
 }
+
+func TestHandleTTSCORSPreflightAndWebSocketRPC(t *testing.T) {
+	srv := NewServer()
+	mux := srv.NewMux()
+
+	// Extension CORS preflight (Firefox/Zen MV3 + Chrome PNA) must succeed with exact Origin echo
+	recPre := httptest.NewRecorder()
+	reqPre := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1:8765/api/tts", nil)
+	reqPre.Header.Set("Origin", "moz-extension://1234-5678")
+	reqPre.Header.Set("Access-Control-Request-Private-Network", "true")
+	mux.ServeHTTP(recPre, reqPre)
+	if recPre.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 for extension OPTIONS preflight, got %d", recPre.Code)
+	}
+	if got := recPre.Header().Get("Access-Control-Allow-Origin"); got != "moz-extension://1234-5678" {
+		t.Fatalf("expected ACAO header echo, got %q", got)
+	}
+	if got := recPre.Header().Get("Access-Control-Allow-Private-Network"); got != "true" {
+		t.Fatalf("expected ACAPN=true, got %q", got)
+	}
+	if !strings.Contains(recPre.Header().Get("Access-Control-Allow-Headers"), ClientHeader) {
+		t.Fatalf("expected ACAH to include %s, got %q", ClientHeader, recPre.Header().Get("Access-Control-Allow-Headers"))
+	}
+
+	// Web origin preflight must remain strictly blocked (no ACAO header)
+	recEvil := httptest.NewRecorder()
+	reqEvil := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1:8765/api/tts", nil)
+	reqEvil.Header.Set("Origin", "https://evil.example")
+	mux.ServeHTTP(recEvil, reqEvil)
+	if recEvil.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for web origin OPTIONS preflight, got %d", recEvil.Code)
+	}
+	if got := recEvil.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("web origin must not receive ACAO header, got %q", got)
+	}
+
+	// WebSocket TTS RPC handles tts_request -> tts_response (and enforces SSRF/validation guards)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	dialer := websocket.Dialer{NetDialContext: (&http.Transport{}).DialContext}
+	header := http.Header{}
+	header.Set("Origin", "moz-extension://wsttstest")
+	conn, _, err := dialer.Dial(wsURL, header)
+	if err != nil {
+		t.Fatalf("ws dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	// Seed cache so WS TTS succeeds deterministically without external network
+	ttsCacheMu.Lock()
+	ttsCache["en|hello ws test"] = []byte("fake-mp3-audio-payload")
+	ttsCacheMu.Unlock()
+	defer func() {
+		ttsCacheMu.Lock()
+		delete(ttsCache, "en|hello ws test")
+		ttsCacheMu.Unlock()
+	}()
+
+	if err := conn.WriteJSON(map[string]string{
+		"type": "tts_request",
+		"id":   "tts-1",
+		"text": "hello ws test",
+		"lang": "en",
+	}); err != nil {
+		t.Fatalf("write tts_request failed: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var wsResp struct {
+		Type        string `json:"type"`
+		ID          string `json:"id"`
+		Success     bool   `json:"success"`
+		AudioBase64 string `json:"audioBase64"`
+		Source      string `json:"source"`
+		Error       string `json:"error"`
+	}
+	if err := conn.ReadJSON(&wsResp); err != nil {
+		t.Fatalf("read tts_response failed: %v", err)
+	}
+	if wsResp.Type != "tts_response" || wsResp.ID != "tts-1" || !wsResp.Success || wsResp.AudioBase64 == "" {
+		t.Fatalf("unexpected ws tts_response: %+v", wsResp)
+	}
+
+	// SSRF blocked over WS TTS RPC too
+	if err := conn.WriteJSON(map[string]string{
+		"type": "tts_request",
+		"id":   "tts-ssrf",
+		"url":  "https://127.0.0.1/secret.mp3",
+	}); err != nil {
+		t.Fatalf("write ssrf tts_request failed: %v", err)
+	}
+	if err := conn.ReadJSON(&wsResp); err != nil {
+		t.Fatalf("read ssrf tts_response failed: %v", err)
+	}
+	if wsResp.Type != "tts_response" || wsResp.ID != "tts-ssrf" || wsResp.Success || !strings.Contains(wsResp.Error, "blocked") {
+		t.Fatalf("expected SSRF block over WS, got: %+v", wsResp)
+	}
+}

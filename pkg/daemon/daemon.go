@@ -181,7 +181,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[daemon] Extension connected from %s (Origin: %s)", conn.RemoteAddr(), r.Header.Get("Origin"))
 
+	connCtx, cancelConn := context.WithCancel(context.Background())
+	ttsSem := make(chan struct{}, 4)
+
 	defer func() {
+		cancelConn()
 		s.mu.Lock()
 		delete(s.clients, session)
 		for id, req := range s.pendingReqs {
@@ -228,6 +232,58 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				session.userAgent = resp.UserAgent
 			}
 			s.mu.Unlock()
+			continue
+		}
+
+		if resp.Type == "tts_request" {
+			s.mu.Unlock()
+			var req ttsRequest
+			if err := json.Unmarshal(msgBytes, &req); err != nil {
+				out, _ := json.Marshal(struct {
+					Type string `json:"type"`
+					ID   string `json:"id"`
+					ttsResponse
+				}{
+					Type:        "tts_response",
+					ID:          resp.ID,
+					ttsResponse: ttsResponse{Success: false, Error: err.Error()},
+				})
+				_ = session.WriteJSONBytes(out)
+				continue
+			}
+			reqID := resp.ID
+			select {
+			case ttsSem <- struct{}{}:
+				go func(id string, ttsReq ttsRequest) {
+					defer func() { <-ttsSem }()
+					ttsCtx, cancel := context.WithTimeout(connCtx, 20*time.Second)
+					defer cancel()
+					result := processTTSRequest(ttsCtx, ttsReq)
+					out, err := json.Marshal(struct {
+						Type string `json:"type"`
+						ID   string `json:"id"`
+						ttsResponse
+					}{
+						Type:        "tts_response",
+						ID:          id,
+						ttsResponse: result,
+					})
+					if err == nil && connCtx.Err() == nil {
+						_ = session.WriteJSONBytes(out)
+					}
+				}(reqID, req)
+			default:
+				out, _ := json.Marshal(struct {
+					Type string `json:"type"`
+					ID   string `json:"id"`
+					ttsResponse
+				}{
+					Type:        "tts_response",
+					ID:          reqID,
+					ttsResponse: ttsResponse{Success: false, Error: "too many concurrent TTS requests"},
+				})
+				_ = session.WriteJSONBytes(out)
+			}
 			continue
 		}
 
