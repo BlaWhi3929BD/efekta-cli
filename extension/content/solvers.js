@@ -4,6 +4,7 @@
   const E = window.__efekta;
   if (!E) return;
   const {
+    getClassName,
     hasClassToken,
     isCorrectClass,
     isIncorrectClass,
@@ -346,31 +347,105 @@
     const triedByGap = new WeakMap();
     const filled = [];
 
+    const isGapCorrect = (el) =>
+      !el ||
+      !el.isConnected ||
+      !isVisible(el) ||
+      isCorrectClass(el) ||
+      !!(el.parentElement && isCorrectClass(el.parentElement)) ||
+      !!(el.closest && el.closest(".correct, .is-correct"));
+
+    const isGapIncorrect = (el) =>
+      !!(
+        el &&
+        (isIncorrectClass(el) ||
+          (el.parentElement && isIncorrectClass(el.parentElement)) ||
+          (el.closest && el.closest(".incorrect, .is-incorrect")))
+      );
+
+    const isGapUnfilled = (btn) => {
+      if (!btn || !btn.isConnected || !isVisible(btn)) return false;
+      const t = cleanText(btn).toLowerCase();
+      const cls = getClassName(btn).toLowerCase();
+      return !t || /^blank(\s+\d+\s+of\s+\d+)?$/i.test(t) || /^[_.\s-]+$/.test(t) || cls.includes("empty");
+    };
+
     const getGapButtons = () => {
       const list = [];
       for (const doc of docs) {
         list.push(
           ...Array.from(doc.querySelectorAll("button.selection-gap-button")).filter((b) => {
             if (!isVisible(b)) return false;
-            return !isCorrectClass(b);
+            return !isGapCorrect(b);
           })
         );
       }
       return list;
     };
 
-    for (let guard = 0; guard < 24; guard++) {
+    // Wait for Catalyst's .incorrect shake/release animation on selection gaps and shared-pool drawer options to finish
+    const waitSelectionGapSettle = async (maxMs = 1600) => {
+      const start = Date.now();
+      while (Date.now() - start < maxMs) {
+        let busy = false;
+        for (const doc of docs) {
+          const nodes = Array.from(
+            doc.querySelectorAll(
+              "button.selection-gap-button.incorrect, button.selection-gap-button.is-incorrect, ef-selection-gap.incorrect, ef-selection-gap.is-incorrect, .drawer-option.incorrect, .drawer-option.is-incorrect, .locked, .item-disabled"
+            )
+          );
+          if (nodes.some(isVisible)) {
+            busy = true;
+            break;
+          }
+        }
+        if (!busy) break;
+        await sleep(45);
+      }
+    };
+
+    let activeGapBtn = null;
+
+    for (let guard = 0; guard < 60; guard++) {
+      await waitSelectionGapSettle(1600);
       const st = inspectState();
       if (st.canProceed && !isCheckOrSubmitButton(st)) break;
 
       const gaps = getGapButtons();
       if (gaps.length === 0) break;
 
-      const gapBtn = gaps[0];
+      // If all remaining gaps are filled (deferred-check mode) and Check/Submit is enabled, submit before touching gaps
+      const unfilledGaps = gaps.filter(isGapUnfilled);
+      if (unfilledGaps.length === 0) {
+        const fastChk = probeFastStatus(docs);
+        if (fastChk.checkBtnEl) {
+          await simulateClick(fastChk.checkBtnEl);
+          await sleep(160);
+          await waitSelectionGapSettle(1800);
+          activeGapBtn = null;
+          E.state.lastOpenedGapEl = null;
+          continue;
+        }
+      }
+
+      // Stay on activeGapBtn until it is verified solved or deferred-placed — never jump ahead before Catalyst grades it!
+      let gapBtn = null;
+      if (
+        activeGapBtn &&
+        activeGapBtn.isConnected &&
+        isVisible(activeGapBtn) &&
+        !isGapCorrect(activeGapBtn) &&
+        isGapUnfilled(activeGapBtn)
+      ) {
+        gapBtn = activeGapBtn;
+      } else {
+        gapBtn = unfilledGaps[0] || gaps[0];
+      }
+
       if (!triedByGap.has(gapBtn)) triedByGap.set(gapBtn, new Set());
       const triedSet = triedByGap.get(gapBtn);
 
-      // Open drawer for gapBtn if not currently open for it
+      // Open drawer specifically for gapBtn (never trust a drawer left open from another gap!)
       let opts = getVisibleDrawerOptionNodes(docs);
       if (opts.length === 0 || E.state.lastOpenedGapEl !== gapBtn) {
         const prevNodes = new Set(opts);
@@ -396,59 +471,138 @@
         }
       }
 
-      const candidates = opts.filter((o) => {
-        if (isDisabledClass(o) || isIncorrectClass(o)) return false;
-        const t = cleanText(o).toLowerCase();
-        return t && !triedSet.has(t);
-      });
-      const pool =
-        candidates.length > 0
-          ? candidates
-          : opts.filter((o) => !isDisabledClass(o));
+      const getUntriedEnabled = (list) =>
+        list.filter((o) => {
+          if (isDisabledClass(o) || isIncorrectClass(o)) return false;
+          const t = cleanText(o).toLowerCase();
+          return t && !triedSet.has(t);
+        });
 
-      if (pool.length === 0) break;
+      opts = getVisibleDrawerOptionNodes(docs);
+      let candidates = getUntriedEnabled(opts);
 
-      let gapSolved = false;
-      for (const opt of pool) {
-        const wordText = cleanText(opt);
-        triedSet.add(wordText.toLowerCase());
-        await simulateClick(opt);
-
-        const cStart = Date.now();
-        let wasWrong = false;
-        while (Date.now() - cStart < 420) {
-          await sleep(35);
-          if (!gapBtn.isConnected || !isVisible(gapBtn)) {
-            gapSolved = true;
-            break;
-          }
-          if (isIncorrectClass(gapBtn) || isIncorrectClass(opt)) {
-            wasWrong = true;
-            break;
-          }
-          if (isCorrectClass(gapBtn) || isCorrectClass(opt)) {
-            gapSolved = true;
-            break;
-          }
-        }
-
-        if (gapSolved) {
-          filled.push(wordText);
-          E.state.lastOpenedGapEl = null;
-          await sleep(100);
-          break;
-        }
-        if (wasWrong) {
-          await sleep(220);
-          await waitUntilUnlocked(1000);
-          // Re-open gapBtn drawer if it closed after wrong click
-          if (getVisibleDrawerOptionNodes(docs).length === 0 && gapBtn.isConnected && isVisible(gapBtn)) {
-            await simulateClick(gapBtn);
-            E.state.lastOpenedGapEl = gapBtn;
-            await sleep(140);
-          }
+      // Shared-pool guard: if untried words exist in the drawer but are momentarily .disabled/.incorrect
+      // (still releasing from another gap's rejection animation), wait up to 900ms instead of re-picking a wrong word!
+      if (
+        candidates.length === 0 &&
+        opts.some((o) => {
+          const t = cleanText(o).toLowerCase();
+          return t && !triedSet.has(t) && (isDisabledClass(o) || isIncorrectClass(o));
+        })
+      ) {
+        const poolWaitStart = Date.now();
+        while (Date.now() - poolWaitStart < 900) {
+          await sleep(50);
+          opts = getVisibleDrawerOptionNodes(docs);
+          candidates = getUntriedEnabled(opts);
+          if (candidates.length > 0) break;
         }
       }
+
+      // If untried words are still disabled because another non-correct gap is holding them in a shared pool,
+      // clear that other filled gap (or click its selected word) so its word returns to the pool before retrying!
+      if (candidates.length === 0) {
+        const otherFilledGap = gaps.find((g) => g !== gapBtn && !isGapUnfilled(g));
+        if (otherFilledGap) {
+          await simulateClick(otherFilledGap);
+          E.state.lastOpenedGapEl = otherFilledGap;
+          await sleep(160);
+          const deselectedOpt = getVisibleDrawerOptionNodes(docs).find((o) =>
+            hasClassToken(o, "deselected") || hasClassToken(o, "selected")
+          );
+          if (deselectedOpt && isVisible(deselectedOpt)) {
+            await simulateClick(deselectedOpt);
+            await sleep(160);
+          }
+          activeGapBtn = gapBtn;
+          E.state.lastOpenedGapEl = null;
+          continue;
+        }
+      }
+
+      const enabledOpts = opts.filter((o) => !isDisabledClass(o) && !isIncorrectClass(o));
+      if (candidates.length === 0 && enabledOpts.length > 0 && triedSet.size > 0) {
+        triedSet.clear();
+        candidates = getUntriedEnabled(opts);
+      }
+
+      const opt = candidates[0] || enabledOpts[0] || null;
+      if (!opt) break;
+
+      const wordText = cleanText(opt);
+      triedSet.add(wordText.toLowerCase());
+      await simulateClick(opt);
+
+      // Wait for Catalyst's grading outcome BEFORE ever moving to another gap!
+      const cStart = Date.now();
+      let gapSolved = false;
+      let wasWrong = false;
+      let wordPlaced = false;
+      let placedAt = 0;
+
+      while (Date.now() - cStart < 1400) {
+        await sleep(35);
+        if (isGapCorrect(gapBtn) || isCorrectClass(opt)) {
+          gapSolved = true;
+          break;
+        }
+        if (isGapIncorrect(gapBtn) || isIncorrectClass(opt)) {
+          wasWrong = true;
+          break;
+        }
+        const curGapText = cleanText(gapBtn).toLowerCase();
+        if (curGapText === wordText.toLowerCase() || !isGapUnfilled(gapBtn)) {
+          if (!wordPlaced) {
+            wordPlaced = true;
+            placedAt = Date.now();
+          }
+          const fast = probeFastStatus(docs);
+          if (fast.canAdvance) {
+            gapSolved = true;
+            break;
+          }
+          if (fast.hasCheckBtn && Date.now() - placedAt >= 250) {
+            break;
+          }
+          // Give Catalyst >= 650ms after placement to flash .incorrect on delayed instant-grading gaps
+          if (Date.now() - placedAt >= 650) {
+            break;
+          }
+        } else if (wordPlaced && isGapUnfilled(gapBtn)) {
+          // Word was briefly shown in gapBtn and popped back out -> rejected!
+          wasWrong = true;
+          break;
+        }
+      }
+
+      if (gapSolved) {
+        filled.push(wordText);
+        activeGapBtn = null;
+        E.state.lastOpenedGapEl = null;
+        await sleep(100);
+        continue;
+      }
+
+      if (wasWrong) {
+        await waitSelectionGapSettle(1600);
+        await sleep(120);
+        // Stay on this exact gapBtn and force fresh drawer open on next iteration
+        activeGapBtn = gapBtn;
+        E.state.lastOpenedGapEl = null;
+        continue;
+      }
+
+      if (wordPlaced) {
+        filled.push(wordText);
+        activeGapBtn = null;
+        E.state.lastOpenedGapEl = null;
+        continue;
+      }
+
+      // Click produced no state change: reset drawer tracking and retry cleanly
+      activeGapBtn = gapBtn;
+      E.state.lastOpenedGapEl = null;
+      await sleep(140);
     }
 
     const endSt = inspectState();

@@ -3461,3 +3461,162 @@ test("speaking_avatar unlocks tap-to-answer via 3 unrecognized noise bursts (zer
   assert.equal(nsRes.success, false);
   assert.equal(blindSkips, 0, "must NOT blindly skip turn 1 when 0 turns have succeeded");
 });
+
+test("solveSelectionGaps handles single-pool last-2-gaps delayed grading and pool release without ping-pong", async () => {
+  // Scenario A: Shared pool with 2 remaining gaps (gap1="beta", gap2="alpha"),
+  // where wrong placement stays in gap for 520ms (longer than old 420ms timeout) and disables word in pool until released.
+  const h = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const task = new h.FakeElement("ef-selection-gap-task");
+  const nextBtn = new h.FakeElement("button", { className: "next-task-button", text: "Next", disabled: true });
+  const drawer = new h.FakeElement("div", { className: "drawer-options" });
+
+  let openGap = null;
+  let solvedCount = 0;
+  const usedWords = new Set();
+  const poolWords = ["alpha", "beta"];
+
+  const renderDrawer = () => {
+    drawer.children = [];
+    drawer.childNodes = [];
+    if (!openGap) return;
+    for (const w of poolWords) {
+      const opt = new h.FakeElement("div", {
+        className: usedWords.has(w) ? "drawer-option disabled" : "drawer-option",
+        text: w,
+        onclick() {
+          if (opt.classList.contains("disabled") || !openGap) return;
+          const targetGap = openGap;
+          usedWords.add(w);
+          targetGap.childNodes = [];
+          targetGap.appendText(w);
+          openGap = null;
+          renderDrawer();
+
+          if (targetGap._expected === w) {
+            targetGap.classList.add("correct");
+            solvedCount++;
+            if (solvedCount === 2) nextBtn.disabled = false;
+          } else {
+            // Delayed rejection at 500ms (> old 420ms poll), then shake animation for another 200ms before releasing word!
+            setTimeout(() => {
+              targetGap.classList.add("incorrect");
+              setTimeout(() => {
+                targetGap.classList.remove("incorrect");
+                targetGap.childNodes = [];
+                targetGap.appendText("Blank 1 of 2");
+                usedWords.delete(w);
+                renderDrawer();
+              }, 200);
+            }, 500);
+          }
+        }
+      });
+      drawer.appendChild(opt);
+    }
+  };
+
+  const makeGap = (label, expected) => {
+    const g = new h.FakeElement("button", {
+      className: "selection-gap-button",
+      text: label,
+      onclick() {
+        openGap = openGap === g ? null : g;
+        renderDrawer();
+      }
+    });
+    g._expected = expected;
+    return g;
+  };
+
+  const g1 = makeGap("Blank 1 of 2", "beta");
+  const g2 = makeGap("Blank 2 of 2", "alpha");
+  task.appendChild(g1);
+  task.appendChild(g2);
+  h.doc.body.appendChild(task);
+  h.doc.body.appendChild(drawer);
+  h.doc.body.appendChild(nextBtn);
+
+  const res = await h.dispatchCommand({ action: "solve_gaps" });
+  assert.equal(res.success, true, `solve_gaps failed: ${res.message}`);
+  assert.equal(solvedCount, 2);
+  assert.equal(nextBtn.disabled, false);
+
+  // Scenario B: Deferred check on last 2 gaps of shared pool (both placed -> both marked incorrect -> released async after 220ms)
+  const hDef = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const taskB = new hDef.FakeElement("ef-selection-gap-task");
+  const nextB = new hDef.FakeElement("button", { className: "next-task-button", text: "Next", disabled: true });
+  const drawerB = new hDef.FakeElement("div", { className: "drawer-options" });
+  let openGapB = null;
+  const placedB = new Map();
+  const poolB = ["first", "second"];
+  const gapsB = [];
+
+  const renderDrawerB = () => {
+    drawerB.children = [];
+    drawerB.childNodes = [];
+    if (!openGapB) return;
+    const currentlyUsed = new Set(placedB.values());
+    for (const w of poolB) {
+      const opt = new hDef.FakeElement("div", {
+        className: currentlyUsed.has(w) ? "drawer-option disabled" : "drawer-option",
+        text: w,
+        onclick() {
+          if (opt.classList.contains("disabled") || !openGapB) return;
+          const target = openGapB;
+          placedB.set(target, w);
+          target.childNodes = [];
+          target.appendText(w);
+          openGapB = null;
+          renderDrawerB();
+
+          if (placedB.size === 2) {
+            const allRight = gapsB.every((gb) => placedB.get(gb) === gb._expected);
+            if (allRight) {
+              gapsB.forEach((gb) => gb.classList.add("correct"));
+              nextB.disabled = false;
+            } else {
+              // Grade both wrong and release gap1 first, then gap2 220ms later (simulating async pool release race!)
+              gapsB.forEach((gb) => gb.classList.add("incorrect"));
+              setTimeout(() => {
+                gapsB[0].classList.remove("incorrect");
+                gapsB[0].childNodes = [];
+                gapsB[0].appendText("");
+                placedB.delete(gapsB[0]);
+                renderDrawerB();
+              }, 120);
+              setTimeout(() => {
+                gapsB[1].classList.remove("incorrect");
+                gapsB[1].childNodes = [];
+                gapsB[1].appendText("");
+                placedB.delete(gapsB[1]);
+                renderDrawerB();
+              }, 340);
+            }
+          }
+        }
+      });
+      drawerB.appendChild(opt);
+    }
+  };
+
+  for (const [idx, exp] of [[0, "second"], [1, "first"]]) {
+    const gb = new hDef.FakeElement("button", {
+      className: "selection-gap-button",
+      text: "",
+      onclick() {
+        openGapB = openGapB === gb ? null : gb;
+        renderDrawerB();
+      }
+    });
+    gb._expected = exp;
+    gapsB.push(gb);
+    taskB.appendChild(gb);
+  }
+  hDef.doc.body.appendChild(taskB);
+  hDef.doc.body.appendChild(drawerB);
+  hDef.doc.body.appendChild(nextB);
+
+  const resB = await hDef.dispatchCommand({ action: "solve_gaps" });
+  assert.equal(resB.success, true, `deferred solve_gaps failed: ${resB.message}`);
+  assert.equal(nextB.disabled, false);
+});
