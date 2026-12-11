@@ -621,6 +621,7 @@
             });
           }
         } else if (media.hasVideo && !media.ended) {
+          let anyPaused = false;
           for (const doc of getAllDocs()) {
             doc.querySelectorAll("video").forEach((v) => {
               try {
@@ -631,18 +632,28 @@
                     v.playbackRate = targetVideoRate;
                   }
                   if (v.paused) {
-                    const p = v.play();
-                    if (p && typeof p.catch === "function") p.catch(() => {});
+                    anyPaused = true;
+                    // On first attempt (and every 6th poll if still paused), start via v.play() OR Play button —
+                    // NEVER fire both v.play() and playBtn.click() in the same tick (they toggle Play -> Pause!).
+                    if (emptyOptPolls === 0 || emptyOptPolls % 6 === 0) {
+                      const p = v.play();
+                      if (p && typeof p.catch === "function") p.catch(() => {});
+                    }
                   }
                 }
               } catch (_) {}
             });
-            if (media.paused) {
+          }
+          // Fallback: if v.play() still left the video paused after 3 polls (e.g. Angular overlay gate),
+          // click the explicit Play button once every 6 polls without calling v.play() in the same tick.
+          if (anyPaused && emptyOptPolls > 0 && emptyOptPolls % 6 === 3) {
+            for (const doc of getAllDocs()) {
               const playBtn = Array.from(
                 doc.querySelectorAll("button[aria-label^='Play'], button.btn, button[data-qa='media-playback-control']")
               ).find((b) => isVisible(b) && /^play(\s+audio|\s+video)?$/i.test(cleanText(b)));
               if (playBtn) {
                 simulateClick(playBtn).catch(() => {});
+                break;
               }
             }
           }

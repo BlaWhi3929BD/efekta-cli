@@ -4208,3 +4208,80 @@ test("solveSelectionGaps does not toggle off auto-selected ef-gapfill-item in pe
   assert.equal(nextBtn.disabled, false);
   assert.ok(elapsed < 4000, `expected fast completion (<4s), took ${elapsed}ms`);
 });
+
+test("executeDialogue does not fight itself by calling v.play() and clicking toggle Play button in the same tick", async () => {
+  const h = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const nav = new h.FakeElement("ef-activity-navigator");
+  nav.appendChild(new h.FakeElement("div", { className: "wp selected", text: "Activity 1 of 1, 0% complete" }));
+  nav.appendChild(new h.FakeElement("div", { className: "wp", text: "Step summary" }));
+  h.doc.body.appendChild(nav);
+
+  const host = new h.FakeElement("ef-stimulus-driven-tasks");
+  const vid = new h.FakeElement("video");
+  vid.paused = true;
+  vid.ended = false;
+  vid.duration = 57.76;
+  vid.currentTime = 0;
+  let playCalls = 0;
+  let toggleClicks = 0;
+  vid.play = () => {
+    playCalls++;
+    vid.paused = false;
+    // Simulate video reaching cue at 1.01s and mounting turn options if NOT immediately paused by toggle click!
+    setTimeout(() => {
+      if (!vid.paused) {
+        vid.paused = true;
+        vid.currentTime = 1.01;
+        const tapTask = new h.FakeElement("ef-multiple-choice-tap-task");
+        const nextBtn = new h.FakeElement("button", {
+          className: "next-task-button",
+          text: "Next",
+          disabled: true,
+          onclick() {
+            if (!this.disabled) {
+              h.doc.body.children = [];
+              h.doc.body.childNodes = [];
+              const sum = new h.FakeElement("ef-end-of-activity-summary", {
+                text: "Correct answers: 1 / 1 Activity: Passed"
+              });
+              sum.appendChild(new h.FakeElement("button", { text: "Next" }));
+              h.doc.body.appendChild(sum);
+            }
+          }
+        });
+        const opt = new h.FakeElement("button", {
+          className: "option-button not-assessed",
+          text: "What are you reading?",
+          onclick() {
+            opt.classList.add("correct");
+            nextBtn.disabled = false;
+          }
+        });
+        tapTask.appendChild(opt);
+        host.appendChild(tapTask);
+        h.doc.body.appendChild(nextBtn);
+      }
+    }, 120);
+    return Promise.resolve();
+  };
+  host.appendChild(vid);
+
+  // Toggle Play/Pause button whose aria-label still reads "Play video" right before Angular updates it
+  const playToggleBtn = new h.FakeElement("button", {
+    className: "btn",
+    attrs: { "aria-label": "Play video" },
+    text: "Play video",
+    onclick() {
+      toggleClicks++;
+      vid.paused = !vid.paused;
+    }
+  });
+  host.appendChild(playToggleBtn);
+  h.doc.body.appendChild(host);
+
+  const res = await h.dispatchCommand({ action: "dialogue", target: "" });
+  assert.equal(res.success, true, `dialogue play/pause race failed: ${res.message || res.error}`);
+  assert.equal(playCalls, 1, "v.play() should start the video once");
+  assert.equal(toggleClicks, 0, "must NOT click toggle Play button in the same tick as v.play()");
+  assert.ok(vid.playbackRate >= 4, "video playbackRate should be accelerated to 4x");
+});
