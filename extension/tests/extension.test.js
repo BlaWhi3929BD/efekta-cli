@@ -4285,3 +4285,35 @@ test("executeDialogue does not fight itself by calling v.play() and clicking tog
   assert.equal(toggleClicks, 0, "must NOT click toggle Play button in the same tick as v.play()");
   assert.ok(vid.playbackRate >= 4, "video playbackRate should be accelerated to 4x");
 });
+
+test("executeAutoNext waits for delayed Next unlock after clicking presentation audio-btn controls", async () => {
+  const h = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  let advanced = false;
+  const nextBtn = new h.FakeElement("button", {
+    className: "next-task-button",
+    text: "Next",
+    disabled: true,
+    onclick() {
+      if (!this.disabled) {
+        advanced = true;
+      }
+    }
+  });
+  h.doc.body.appendChild(
+    new h.FakeElement("button", {
+      className: "audio-btn",
+      text: "Play audio Example sentence",
+      onclick() {
+        // Simulate Catalyst's in-memory audio clip unlocking Next ~650ms after clicking Play audio
+        setTimeout(() => {
+          nextBtn.disabled = false;
+        }, 650);
+      }
+    })
+  );
+  h.doc.body.appendChild(nextBtn);
+
+  const res = await h.dispatchCommand({ action: "next", amount: 1 });
+  assert.equal(res.success, true, `delayed audio-btn card failed to advance: ${res.error || res.message}`);
+  assert.equal(advanced, true, "must poll until Next unlocks and click it");
+});

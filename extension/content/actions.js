@@ -968,13 +968,19 @@
       }
 
       // Priority 5: Presentation/reading cards with audio/video buttons locking Next
-      if (!clickedTarget && !st.canProceed) {
+      if (!clickedTarget && !st.canProceed && !isInteractiveTask) {
         const docs = getAllDocs();
         let unlockedMedia = await clickPassiveMediaControls(docs);
         const mediaSeeked = await fastForwardPassiveMedia(docs);
         if (mediaSeeked > 0) unlockedMedia = true;
         if (unlockedMedia) {
-          await sleep(220);
+          // Catalyst presentation cards with in-memory audio clips (button.audio-btn) often unlock Next
+          // 1-3 seconds after clicking the Play audio buttons rather than within 220ms.
+          const waitStart = Date.now();
+          while (Date.now() - waitStart < 3500) {
+            await sleep(120);
+            if (probeFastStatus().canProceed) break;
+          }
           const checkSt = inspectState();
           if (checkSt.canProceed && checkSt.nextButtonId) {
             const btn = resolveElement(checkSt.nextButtonId);
