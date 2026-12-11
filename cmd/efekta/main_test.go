@@ -258,10 +258,26 @@ func TestDoubleDashStopsFlagParsingAndCompactFilter(t *testing.T) {
 	resp := &protocol.Response{
 		Success: true,
 		Data:    map[string]interface{}{"exerciseType": "multiple_choice", "elements": []interface{}{"el1"}},
+		Results: []interface{}{
+			map[string]interface{}{
+				"action": "lesson",
+				"data":   map[string]interface{}{"elements": []interface{}{"nested1"}, "elementsCount": 1},
+				"autoAdvance": map[string]interface{}{
+					"data": map[string]interface{}{"elements": []interface{}{"nested2"}, "elementsCount": 2},
+				},
+			},
+		},
 	}
 	applyCompactFilter(resp, true)
 	if _, has := resp.Data.(map[string]interface{})["elements"]; has {
-		t.Fatal("expected applyCompactFilter to strip elements key")
+		t.Fatal("expected applyCompactFilter to strip top-level elements key")
+	}
+	res0 := resp.Results.([]interface{})[0].(map[string]interface{})
+	if _, has := res0["data"].(map[string]interface{})["elements"]; has {
+		t.Fatal("expected applyCompactFilter to strip nested results[*].data.elements")
+	}
+	if _, has := res0["autoAdvance"].(map[string]interface{})["data"].(map[string]interface{})["elements"]; has {
+		t.Fatal("expected applyCompactFilter to strip nested results[*].autoAdvance.data.elements")
 	}
 }
 

@@ -481,12 +481,10 @@ func stripFlags(args []string) []string {
 }
 
 func applyCompactFilter(resp *protocol.Response, compact bool) {
-	if !compact || resp == nil || resp.Data == nil {
+	if !compact || resp == nil {
 		return
 	}
-	if dataMap, ok := resp.Data.(map[string]interface{}); ok {
-		delete(dataMap, "elements")
-	}
+	protocol.CompactResponse(resp)
 }
 
 func main() {

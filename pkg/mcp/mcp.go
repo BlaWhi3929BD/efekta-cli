@@ -637,10 +637,8 @@ func executeTool(params toolCallParams, execFn CommandExecutor) (string, bool) {
 			compact = b
 		}
 	}
-	if compact && resp.Data != nil {
-		if m, ok := resp.Data.(map[string]interface{}); ok {
-			delete(m, "elements")
-		}
+	if compact {
+		protocol.CompactResponse(resp)
 	}
 	b, _ := json.MarshalIndent(resp, "", "  ")
 	return string(b), !resp.Success

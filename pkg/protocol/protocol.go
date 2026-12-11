@@ -99,3 +99,31 @@ type Response struct {
 	TabURL       string `json:"tabUrl,omitempty"`
 	UserAgent    string `json:"userAgent,omitempty"`
 }
+
+func stripElementsValue(v interface{}) {
+	switch cur := v.(type) {
+	case map[string]interface{}:
+		delete(cur, "elements")
+		for _, child := range cur {
+			stripElementsValue(child)
+		}
+	case []interface{}:
+		for _, item := range cur {
+			stripElementsValue(item)
+		}
+	}
+}
+
+// CompactResponse strips verbose "elements" arrays from resp.Data and nested batch/autoAdvance results
+// while preserving elementsCount, agentHint, prompt, contextText, and execution metadata.
+func CompactResponse(resp *Response) {
+	if resp == nil {
+		return
+	}
+	if resp.Data != nil {
+		stripElementsValue(resp.Data)
+	}
+	if resp.Results != nil {
+		stripElementsValue(resp.Results)
+	}
+}
