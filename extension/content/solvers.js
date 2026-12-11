@@ -400,6 +400,18 @@
       return !t || /^blank(\s+\d+\s+of\s+\d+)?$/i.test(t) || /^[_.\s-]+$/.test(t) || cls.includes("empty");
     };
 
+    const isGapSelected = (btn, host = null) => {
+      const h = host || getGapHost(btn);
+      return !!(
+        (h && (hasClassToken(h, "selected") || hasClassToken(h, "active") || hasClassToken(h, "open"))) ||
+        (btn &&
+          (hasClassToken(btn, "selected") ||
+            hasClassToken(btn, "active") ||
+            hasClassToken(btn, "open") ||
+            btn.getAttribute("aria-expanded") === "true"))
+      );
+    };
+
     const getGapButtons = () => {
       const list = [];
       for (const doc of docs) {
@@ -519,9 +531,22 @@
       if (!triedByGap.has(gapTrackKey)) triedByGap.set(gapTrackKey, new Set());
       const triedSet = triedByGap.get(gapTrackKey);
 
-      // Open drawer specifically for gapBtn (never trust a drawer left open from another gap!)
+      // Open drawer specifically for gapBtn WITHOUT toggling off an already-selected <ef-gapfill-item>!
+      // Catalyst auto-selects the gap host (class="selected") after a wrong word bounces back or a prior gap
+      // completes; clicking an already-selected button.selection-gap-button toggles selection OFF!
       let opts = getVisibleDrawerOptionNodes(docs);
-      if (opts.length === 0 || E.state.lastOpenedGapEl !== gapBtn) {
+      const alreadySelected = isGapSelected(gapBtn, gapHost);
+      const hasSelectedSiblingHost =
+        !alreadySelected &&
+        gapHost &&
+        docs.some((d) =>
+          Array.from(d.querySelectorAll("ef-gapfill-item.selected, ef-selection-gap.selected")).some(
+            (el) => el !== gapHost && isVisible(el)
+          )
+        );
+      if (alreadySelected && opts.length > 0) {
+        E.state.lastOpenedGapEl = gapBtn;
+      } else if (opts.length === 0 || hasSelectedSiblingHost || (!alreadySelected && E.state.lastOpenedGapEl !== gapBtn) || (gapHost && !alreadySelected)) {
         const prevNodes = new Set(opts);
         await simulateClick(gapBtn);
         E.state.lastOpenedGapEl = gapBtn;
@@ -529,7 +554,13 @@
         while (Date.now() - wStart < 550) {
           await sleep(35);
           opts = getVisibleDrawerOptionNodes(docs);
-          if (opts.length > 0 && (prevNodes.size === 0 || opts.some((o) => !prevNodes.has(o)) || Date.now() - wStart >= 200)) {
+          if (
+            opts.length > 0 &&
+            (isGapSelected(gapBtn, gapHost) ||
+              prevNodes.size === 0 ||
+              opts.some((o) => !prevNodes.has(o)) ||
+              Date.now() - wStart >= 200)
+          ) {
             break;
           }
         }
@@ -691,7 +722,9 @@
         continue;
       }
 
-      // Click produced no state change: reset drawer tracking and retry cleanly
+      // Click produced no state change (e.g. gap wasn't selected or UI was briefly locked):
+      // DO NOT poison triedSet with an untested word; reset drawer tracking and retry cleanly!
+      triedSet.delete(wordText.toLowerCase());
       activeGapBtn =
         (gapHost && gapHost.querySelector && gapHost.querySelector("button.selection-gap-button")) || gapBtn;
       activeGapHost = gapHost;

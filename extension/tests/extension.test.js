@@ -4100,3 +4100,111 @@ test("solveSelectionGaps tracks stable ef-gapfill-item host when Catalyst replac
   assert.equal(solvedIdx.size, 4, "all 4 ef-gapfill-item gaps must be solved despite button replacement");
   assert.equal(nextBtn.disabled, false);
 });
+
+test("solveSelectionGaps does not toggle off auto-selected ef-gapfill-item in persistent drawer mode", async () => {
+  const h = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const expected = ["sense", "sure"];
+  const poolWords = ["sure", "sense"];
+  const usedWords = new Set();
+  const lockedWords = new Set();
+  const solvedIdx = new Set();
+  let selectedIdx = -1;
+  let drawerEl = null;
+
+  const task = new h.FakeElement("ef-gapfill-task");
+  const nextBtn = new h.FakeElement("button", { className: "next-task-button", text: "Next", disabled: true });
+  const hosts = [];
+
+  const syncSelectedClasses = () => {
+    hosts.forEach((host, idx) => {
+      if (idx === selectedIdx && !solvedIdx.has(idx)) host.classList.add("selected");
+      else host.classList.remove("selected");
+    });
+  };
+
+  const renderDrawer = () => {
+    if (drawerEl) drawerEl.remove();
+    drawerEl = new h.FakeElement("div", { className: "selection-drawer" });
+    for (const w of poolWords) {
+      const isDis = usedWords.has(w) || lockedWords.has(w);
+      drawerEl.appendChild(
+        new h.FakeElement("div", {
+          className: `drawer-option ${isDis ? "disabled" : "deselected"}`,
+          text: w,
+          onclick() {
+            // In Catalyst's persistent drawer, clicks do NOTHING if no gap host is currently .selected!
+            if (isDis || selectedIdx < 0) return;
+            const idx = selectedIdx;
+            const host = hosts[idx];
+            host.children = [];
+            host.childNodes = [];
+            if (w === expected[idx]) {
+              usedWords.add(w);
+              solvedIdx.add(idx);
+              host.classList.remove("selected");
+              host.classList.add("correct");
+              host.appendChild(new h.FakeElement("ef-rich-text", { text: w }));
+              // Auto-select next unsolved gap like Catalyst does
+              const nextUnsolved = expected.findIndex((_, i) => !solvedIdx.has(i));
+              selectedIdx = nextUnsolved;
+              syncSelectedClasses();
+              renderDrawer();
+              if (solvedIdx.size === expected.length) nextBtn.disabled = false;
+            } else {
+              lockedWords.add(w);
+              host.classList.remove("selected");
+              host.classList.add("incorrect");
+              host.appendChild(new h.FakeElement("ef-rich-text", { text: w }));
+              renderDrawer();
+              setTimeout(() => {
+                host.classList.remove("incorrect");
+                lockedWords.delete(w);
+                mountButton(idx);
+                // Catalyst auto-selects the remounted gap host after rejection!
+                selectedIdx = idx;
+                syncSelectedClasses();
+                renderDrawer();
+              }, 220);
+            }
+          }
+        })
+      );
+    }
+    h.doc.body.appendChild(drawerEl);
+  };
+
+  const mountButton = (idx) => {
+    const host = hosts[idx];
+    host.children = [];
+    host.childNodes = [];
+    host.appendChild(
+      new h.FakeElement("button", {
+        className: "selection-gap-button ng-star-inserted",
+        text: "Blank 1 of 1",
+        onclick() {
+          // Real Catalyst toggle behavior: clicking an already-selected gap DESELECTS it!
+          selectedIdx = selectedIdx === idx ? -1 : idx;
+          syncSelectedClasses();
+        }
+      })
+    );
+  };
+
+  for (let i = 0; i < expected.length; i++) {
+    const host = new h.FakeElement("ef-gapfill-item", { className: "paragraph ng-star-inserted" });
+    hosts.push(host);
+    mountButton(i);
+    task.appendChild(host);
+  }
+  h.doc.body.appendChild(task);
+  h.doc.body.appendChild(nextBtn);
+  renderDrawer(); // Persistent drawer already mounted before clicking any gap!
+
+  const tStart = Date.now();
+  const res = await h.dispatchCommand({ action: "solve_gaps" });
+  const elapsed = Date.now() - tStart;
+  assert.equal(res.success, true, `persistent-drawer toggle solve_gaps failed: ${res.message}`);
+  assert.equal(solvedIdx.size, 2);
+  assert.equal(nextBtn.disabled, false);
+  assert.ok(elapsed < 4000, `expected fast completion (<4s), took ${elapsed}ms`);
+});
