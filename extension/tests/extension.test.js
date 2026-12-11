@@ -3620,3 +3620,93 @@ test("solveSelectionGaps handles single-pool last-2-gaps delayed grading and poo
   assert.equal(resB.success, true, `deferred solve_gaps failed: ${resB.message}`);
   assert.equal(nextB.disabled, false);
 });
+
+test("solveOrderSentence remembers green tokens flashed on Check and pins them in subsequent rounds", async () => {
+  const h = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const target = ["we", "need", "to", "confirm", "the", "date."];
+  const initialPool = ["confirm", "need", "to", "we", "the", "date."];
+  const submittedRounds = [];
+
+  const task = new h.FakeElement("ef-sequencing-tap-option-task");
+  const ol = new h.FakeElement("ol", { className: "ordered-item-container" });
+  const ul = new h.FakeElement("ul", { className: "unordered-item-container" });
+  task.appendChild(ol);
+  task.appendChild(ul);
+
+  const makePoolLi = (word) => {
+    const li = new h.FakeElement("li");
+    const btn = new h.FakeElement("button", {
+      className: "item",
+      text: word,
+      onclick() {
+        li.remove();
+        const oLi = new h.FakeElement("li");
+        const oBtn = new h.FakeElement("button", {
+          className: "item is-unassessed",
+          text: word
+        });
+        oLi.appendChild(oBtn);
+        ol.appendChild(oLi);
+        checkBtn.disabled = ul.children.length > 0;
+      }
+    });
+    li.appendChild(btn);
+    return li;
+  };
+
+  const checkBtn = new h.FakeElement("button", {
+    className: "check-task-button next-task-button",
+    text: "Check",
+    disabled: true,
+    onclick() {
+      const curWords = ol.children.map((li) => li.textContent.trim());
+      submittedRounds.push(curWords);
+      let prefixLen = 0;
+      let prefixBroken = false;
+      let allRight = curWords.length === target.length;
+
+      // Step 1: Flash green (.is-correct) on EVERY right-position word and red (.is-incorrect) on wrong ones
+      ol.children.forEach((li, idx) => {
+        const btn = li.children[0];
+        btn.classList.remove("is-unassessed");
+        if (curWords[idx] === target[idx]) {
+          btn.classList.add("is-correct");
+          if (!prefixBroken) prefixLen++;
+        } else {
+          btn.classList.add("is-incorrect");
+          prefixBroken = true;
+          allRight = false;
+        }
+      });
+
+      if (allRight) {
+        checkBtn.disabled = false;
+        checkBtn.childNodes = [];
+        checkBtn.appendText("Next");
+        return;
+      }
+
+      // Step 2: 90ms later, Catalyst keeps ONLY the contiguous correct prefix and returns suffix to pool!
+      checkBtn.disabled = true;
+      setTimeout(() => {
+        const kept = ol.children.slice(0, prefixLen);
+        const popped = ol.children.slice(prefixLen);
+        ol.children = kept;
+        ol.childNodes = kept.slice();
+        for (const li of popped) {
+          ul.appendChild(makePoolLi(li.textContent.trim()));
+        }
+      }, 90);
+    }
+  });
+
+  for (const w of initialPool) ul.appendChild(makePoolLi(w));
+
+  h.doc.body.appendChild(task);
+  h.doc.body.appendChild(checkBtn);
+
+  const res = await h.dispatchCommand({ action: "solve_sentence" });
+  assert.equal(res.success, true, `solve_sentence failed: ${res.message}`);
+  assert.equal(submittedRounds.length, 2, `expected 2 rounds using green-word memory, got ${submittedRounds.length}: ${JSON.stringify(submittedRounds)}`);
+  assert.deepEqual(submittedRounds[1], target);
+});

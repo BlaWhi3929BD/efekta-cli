@@ -1549,8 +1549,10 @@
   }
 
   // Solver 9: Autonomous Order-Sentence Solver (ef-sequencing-tap-option-task)
-  // After Check, Catalyst permanently locks the contiguous correct prefix in ol.ordered-item-container
-  // and returns the mismatched suffix back to ul.unordered-item-container.
+  // After Check, Catalyst flashes green (.correct / .is-correct) on EVERY token in its true position,
+  // then permanently locks only the contiguous correct prefix and returns the mismatched suffix to the pool.
+  // We observe the green/red flash via MutationObserver + fast poll, pin known green positions across rounds,
+  // and fill remaining unpinned slots with untried candidates for near-O(N) convergence!
   async function solveOrderSentence() {
     if (isProgressTest()) {
       return {
@@ -1577,16 +1579,16 @@
     const norm = (s) => String(s || "").replace(/\\/g, "").replace(/['’`"]/g, "'").trim().toLowerCase();
     const getPoolBtns = () =>
       Array.from(unorderedList.querySelectorAll("button.item, button")).filter(isVisible);
+    const getOrderedItems = () =>
+      Array.from(orderedList.children || []).filter((li) => isVisible(li) && cleanText(li));
     const getUnassessedOrderedBtns = () =>
       Array.from(orderedList.querySelectorAll("button.item, button")).filter((b) => {
         if (!isVisible(b) || b.disabled) return false;
         return !isCorrectClass(b) && !(b.parentElement && isCorrectClass(b.parentElement));
       });
     const getLockedPrefixLen = () => {
-      const lis = Array.from(orderedList.children || []).filter((li) => isVisible(li));
+      const lis = getOrderedItems();
       return lis.filter((li) => {
-        const txt = cleanText(li);
-        if (!txt) return false;
         if (hasClassToken(li, "is-unassessed")) return false;
         return !li.querySelector(".is-unassessed");
       }).length;
@@ -1610,8 +1612,99 @@
       await sleep(65);
     }
 
-    const triedByPos = new Map();
+    const knownByPos = new Map(); // absPos -> normalized key confirmed green on a previous Check
+    const triedByPos = new Map(); // absPos -> Set of normalized keys already known wrong at absPos
+    const recentPlans = new Set();
     let rounds = 0;
+
+    const markTriedAt = (absPos, key) => {
+      if (!key) return;
+      if (!triedByPos.has(absPos)) triedByPos.set(absPos, new Set());
+      triedByPos.get(absPos).add(key);
+    };
+
+    // Capture green (.correct/.is-correct) and red (.incorrect/.is-incorrect) tokens while all expectedTotalLen
+    // items are still mounted in orderedList during Catalyst's post-Check flash (ignoring mid-removal shifts).
+    const scanOrderedFeedback = (expectedTotalLen, minPos = 0) => {
+      const lis = getOrderedItems();
+      if (expectedTotalLen > 0 && lis.length !== expectedTotalLen) return;
+      for (let idx = minPos; idx < lis.length; idx++) {
+        const li = lis[idx];
+        const key = norm(cleanText(li));
+        if (!key) continue;
+        const btn = li.querySelector && li.querySelector("button.item, button");
+        const markedCorrect =
+          isCorrectClass(li) ||
+          (btn && isCorrectClass(btn)) ||
+          !!(li.querySelector && li.querySelector(".is-correct, .correct"));
+        const markedIncorrect =
+          isIncorrectClass(li) ||
+          (btn && isIncorrectClass(btn)) ||
+          !!(li.querySelector && li.querySelector(".is-incorrect, .incorrect"));
+        if (markedCorrect && !markedIncorrect) {
+          knownByPos.set(idx, key);
+        } else if (markedIncorrect) {
+          markTriedAt(idx, key);
+          if (knownByPos.get(idx) === key) {
+            knownByPos.delete(idx);
+          }
+        }
+      }
+    };
+
+    const runCheckAndObserve = async (checkBtn, expectedTotalLen, prefixBefore) => {
+      let obs = null;
+      try {
+        const MO =
+          (orderedList.ownerDocument &&
+            orderedList.ownerDocument.defaultView &&
+            orderedList.ownerDocument.defaultView.MutationObserver) ||
+          (typeof MutationObserver === "function" ? MutationObserver : null);
+        if (MO) {
+          obs = new MO(() => {
+            try {
+              scanOrderedFeedback(expectedTotalLen, prefixBefore);
+            } catch (_) {}
+          });
+          obs.observe(orderedList, {
+            attributes: true,
+            attributeFilter: ["class"],
+            childList: true,
+            subtree: true
+          });
+        }
+      } catch (_) {}
+
+      try {
+        await simulateClick(checkBtn);
+        rounds++;
+        scanOrderedFeedback(expectedTotalLen, prefixBefore);
+
+        const wStart = Date.now();
+        while (Date.now() - wStart < 1800) {
+          await sleep(25);
+          scanOrderedFeedback(expectedTotalLen, prefixBefore);
+          if (probeFastStatus(docs).canAdvance) {
+            return true;
+          }
+          const nowPool = getPoolBtns();
+          if (
+            nowPool.length > 0 &&
+            Array.from(orderedList.querySelectorAll("button.is-unassessed, .is-unassessed")).length === 0
+          ) {
+            await sleep(70);
+            break;
+          }
+        }
+        return false;
+      } finally {
+        if (obs) {
+          try {
+            obs.disconnect();
+          } catch (_) {}
+        }
+      }
+    };
 
     for (let guard = 0; guard < 32; guard++) {
       const st = inspectState();
@@ -1623,55 +1716,93 @@
       if (pool.length === 0) {
         const ck = findCheckBtn();
         if (ck && !ck.disabled) {
-          await simulateClick(ck);
-          rounds++;
-          const w0 = Date.now();
-          while (Date.now() - w0 < 1800) {
-            await sleep(45);
-            if (probeFastStatus(docs).canAdvance) {
-              return { success: true, message: `Auto-sequenced sentence in ${rounds} round(s)`, rounds };
-            }
-            if (getPoolBtns().length > 0) break;
+          const preLen = getLockedPrefixLen();
+          const totalNow = getOrderedItems().length;
+          const solvedNow = await runCheckAndObserve(ck, totalNow, preLen);
+          if (solvedNow) {
+            return { success: true, message: `Auto-sequenced sentence in ${rounds} round(s)`, rounds };
           }
           pool = getPoolBtns();
         }
         if (pool.length === 0) break;
       }
 
-      const pos = getLockedPrefixLen();
-      if (!triedByPos.has(pos)) triedByPos.set(pos, new Set());
-      const triedAtPos = triedByPos.get(pos);
+      const prefixLen = getLockedPrefixLen();
+      const totalSlots = pool.length;
+      const lastAbsPos = prefixLen + totalSlots - 1;
 
-      const scored = pool.map((el, idx) => {
+      const remaining = pool.map((el, idx) => {
         const text = cleanText(el);
         const key = norm(text);
         const isTerminalPunct = /[.?!…]+["'”’)]*$/.test(text);
         const isCapNonEnd = /^[A-Z]/.test(text) && !isTerminalPunct;
         const isFirstPerson = /^I(?:'[a-z]+)?$/.test(text);
-        const alreadyTried = triedAtPos.has(key);
-        let rank = 0;
-        if (alreadyTried) rank += 100;
-        if (pos === 0 && isCapNonEnd) rank -= isFirstPerson ? 10 : 20;
-        if (pool.length > 1 && isTerminalPunct) rank += 15;
-        return { text, key, isTerminalPunct, rank, idx };
+        return { text, key, isTerminalPunct, isCapNonEnd, isFirstPerson, idx };
       });
-      scored.sort((a, b) => a.rank - b.rank || a.idx - b.idx);
 
-      let head = scored[0];
-      if (triedAtPos.size > 0 && head.rank >= 100) {
-        triedAtPos.clear();
+      // Step 1: Pin every token previously confirmed green at its exact absPos
+      const plan = new Array(totalSlots).fill(null);
+      for (let offset = 0; offset < totalSlots; offset++) {
+        const absPos = prefixLen + offset;
+        if (!knownByPos.has(absPos)) continue;
+        const wantKey = knownByPos.get(absPos);
+        const rIdx = remaining.findIndex((t) => t.key === wantKey);
+        if (rIdx !== -1) {
+          plan[offset] = remaining.splice(rIdx, 1)[0];
+        } else {
+          knownByPos.delete(absPos);
+        }
       }
-      if (head.key) triedAtPos.add(head.key);
 
-      // Put non-terminal tokens before terminal punctuation tokens in the filler tail
-      const tail = scored
-        .filter((x) => x !== head)
-        .sort((a, b) => Number(a.isTerminalPunct) - Number(b.isTerminalPunct) || a.idx - b.idx);
+      // Step 2: Fill unpinned slots with untried candidates (derangement across all unpinned slots!)
+      const unpinnedOffsets = [];
+      for (let offset = 0; offset < totalSlots; offset++) {
+        if (!plan[offset]) unpinnedOffsets.push(offset);
+      }
+
+      for (let uIdx = 0; uIdx < unpinnedOffsets.length; uIdx++) {
+        const offset = unpinnedOffsets[uIdx];
+        const absPos = prefixLen + offset;
+        const isLastSlot = absPos === lastAbsPos;
+        if (!triedByPos.has(absPos)) triedByPos.set(absPos, new Set());
+        const triedAtPos = triedByPos.get(absPos);
+
+        if (uIdx === 0 && remaining.every((t) => triedAtPos.has(t.key))) {
+          triedAtPos.clear();
+        }
+
+        const ranked = remaining.map((t, rIdx) => {
+          let rank = 0;
+          if (triedAtPos.has(t.key)) rank += 100;
+          if (absPos === 0 && t.isCapNonEnd) rank -= t.isFirstPerson ? 10 : 20;
+          if (isLastSlot) {
+            if (t.isTerminalPunct) rank -= 25;
+          } else if (remaining.length > 1 && t.isTerminalPunct) {
+            rank += 20;
+          }
+          return { t, rIdx, rank };
+        });
+        ranked.sort((a, b) => a.rank - b.rank || a.t.idx - b.t.idx);
+        const chosen = ranked[0];
+        plan[offset] = remaining.splice(chosen.rIdx, 1)[0];
+        if (uIdx === 0) {
+          markTriedAt(absPos, chosen.t.key);
+        }
+      }
+
+      // Safety valve: if an identical full sequence would repeat because of a stale pinned entry, clear knownByPos & rebuild
+      const planSig = `${prefixLen}|${plan.map((t) => t.key).join("|")}`;
+      if (recentPlans.has(planSig) && knownByPos.size > 0) {
+        knownByPos.clear();
+        recentPlans.clear();
+        continue;
+      }
+      recentPlans.add(planSig);
 
       // Re-query unordered pool on each tap so Angular @for / CDK DOM replacement never skips stale nodes
-      const plannedTokens = [head, ...tail];
       const countOrderedBtns = () => orderedList.querySelectorAll("button.item, button").length;
-      for (const tok of plannedTokens) {
+      for (const tok of plan) {
+        if (!tok) continue;
         await waitUntilUnlocked(600);
         const curPool = getPoolBtns();
         if (curPool.length === 0) break;
@@ -1707,23 +1838,11 @@
         checkBtn = findCheckBtn();
       }
       if (!checkBtn || checkBtn.disabled) break;
-      await simulateClick(checkBtn);
-      rounds++;
 
-      const wStart = Date.now();
-      while (Date.now() - wStart < 1800) {
-        await sleep(45);
-        if (probeFastStatus(docs).canAdvance) {
-          return { success: true, message: `Auto-sequenced sentence in ${rounds} round(s)`, rounds };
-        }
-        const nowPool = getPoolBtns();
-        if (
-          nowPool.length > 0 &&
-          Array.from(orderedList.querySelectorAll("button.is-unassessed, .is-unassessed")).length === 0
-        ) {
-          await sleep(70);
-          break;
-        }
+      const expectedTotalLen = prefixLen + totalSlots;
+      const solvedNow = await runCheckAndObserve(checkBtn, expectedTotalLen, prefixLen);
+      if (solvedNow) {
+        return { success: true, message: `Auto-sequenced sentence in ${rounds} round(s)`, rounds };
       }
     }
 
