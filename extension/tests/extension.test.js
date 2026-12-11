@@ -3709,6 +3709,79 @@ test("solveOrderSentence remembers green tokens flashed on Check and pins them i
   assert.equal(res.success, true, `solve_sentence failed: ${res.message}`);
   assert.equal(submittedRounds.length, 2, `expected 2 rounds using green-word memory, got ${submittedRounds.length}: ${JSON.stringify(submittedRounds)}`);
   assert.deepEqual(submittedRounds[1], target);
+
+  // Also verify case-sensitive twin tokens ("The" vs "the" when lowercase "the" appears first in the pool!)
+  const hCase = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const targetCase = ["The", "company", "settled", "the", "lawsuit."];
+  const poolCase = ["the", "company", "settled", "lawsuit.", "The"];
+  const taskC = new hCase.FakeElement("ef-sequencing-tap-option-task");
+  const olC = new hCase.FakeElement("ol", { className: "ordered-item-container" });
+  const ulC = new hCase.FakeElement("ul", { className: "unordered-item-container" });
+  taskC.appendChild(olC);
+  taskC.appendChild(ulC);
+  const makeCaseLi = (word) => {
+    const li = new hCase.FakeElement("li");
+    li.appendChild(
+      new hCase.FakeElement("button", {
+        className: "item",
+        text: word,
+        onclick() {
+          li.remove();
+          const oLi = new hCase.FakeElement("li");
+          oLi.appendChild(new hCase.FakeElement("button", { className: "item is-unassessed", text: word }));
+          olC.appendChild(oLi);
+          chkC.disabled = ulC.children.length > 0;
+        }
+      })
+    );
+    return li;
+  };
+  const chkC = new hCase.FakeElement("button", {
+    className: "check-task-button next-task-button",
+    text: "Check",
+    disabled: true,
+    onclick() {
+      const cur = olC.children.map((li) => li.textContent.trim());
+      let pLen = 0;
+      let broken = false;
+      let ok = cur.length === targetCase.length;
+      olC.children.forEach((li, i) => {
+        const b = li.children[0];
+        b.classList.remove("is-unassessed");
+        if (cur[i] === targetCase[i]) {
+          b.classList.add("is-correct");
+          if (!broken) pLen++;
+        } else {
+          b.classList.add("is-incorrect");
+          broken = true;
+          ok = false;
+        }
+      });
+      if (ok) {
+        chkC.disabled = false;
+        chkC.childNodes = [];
+        chkC.appendText("Next");
+      } else {
+        chkC.disabled = true;
+        setTimeout(() => {
+          const kept = olC.children.slice(0, pLen);
+          const popped = olC.children.slice(pLen);
+          olC.children = kept;
+          olC.childNodes = kept.slice();
+          for (const li of popped) ulC.appendChild(makeCaseLi(li.textContent.trim()));
+        }, 60);
+      }
+    }
+  });
+  for (const w of poolCase) ulC.appendChild(makeCaseLi(w));
+  hCase.doc.body.appendChild(taskC);
+  hCase.doc.body.appendChild(chkC);
+  const resCase = await hCase.dispatchCommand({ action: "solve_sentence" });
+  assert.equal(resCase.success, true, `case-sensitive twin solve_sentence failed: ${resCase.message}`);
+  assert.deepEqual(
+    olC.children.map((li) => li.textContent.trim()),
+    targetCase
+  );
 });
 
 test("condensed activity navigator (Previous activity | 3 / 6 | Next activity) is ignored by step planner", async () => {

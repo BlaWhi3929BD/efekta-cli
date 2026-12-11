@@ -1498,8 +1498,10 @@
       const poolButtons = Array.from(unorderedList.querySelectorAll("button.item, button")).filter(isVisible);
       const cleanTarget = norm(token);
       const cleanTargetNoPunct = normNoPunct(token);
+      const exactTarget = String(token || "").replace(/\\/g, "").trim();
       const matchBtn =
         poolButtons.find((b) => b.getAttribute("data-efekta-id") === token) ||
+        (exactTarget && poolButtons.find((b) => cleanText(b) === exactTarget)) ||
         (cleanTarget && poolButtons.find((b) => norm(cleanText(b)) === cleanTarget)) ||
         (cleanTargetNoPunct && poolButtons.find((b) => normNoPunct(cleanText(b)) === cleanTargetNoPunct)) ||
         (cleanTarget && poolButtons.find((b) => {
@@ -1584,7 +1586,8 @@
       return { success: false, message: "No tap-sequencing container found" };
     }
 
-    const norm = (s) => String(s || "").replace(/\\/g, "").replace(/['’`"]/g, "'").trim().toLowerCase();
+    // Preserve case in token keys so capitalized/lowercase twins ("The" vs "the", "In" vs "in") stay distinct!
+    const tokenKey = (s) => String(s || "").replace(/\\/g, "").replace(/['’`"]/g, "'").trim();
     const getPoolBtns = () =>
       Array.from(unorderedList.querySelectorAll("button.item, button")).filter(isVisible);
     const getOrderedItems = () =>
@@ -1638,7 +1641,7 @@
       if (expectedTotalLen > 0 && lis.length !== expectedTotalLen) return;
       for (let idx = minPos; idx < lis.length; idx++) {
         const li = lis[idx];
-        const key = norm(cleanText(li));
+        const key = tokenKey(cleanText(li));
         if (!key) continue;
         const btn = li.querySelector && li.querySelector("button.item, button");
         const markedCorrect =
@@ -1752,7 +1755,7 @@
 
       const remaining = pool.map((el, idx) => {
         const text = cleanText(el);
-        const key = norm(text);
+        const key = tokenKey(text);
         const isTerminalPunct = /[.?!…]+["'”’)]*$/.test(text);
         const isCapNonEnd = /^[A-Z]/.test(text) && !isTerminalPunct;
         const isFirstPerson = /^I(?:'[a-z]+)?$/.test(text);
@@ -1826,8 +1829,8 @@
         const curPool = getPoolBtns();
         if (curPool.length === 0) break;
         const btn =
-          curPool.find((b) => norm(cleanText(b)) === tok.key) ||
           curPool.find((b) => cleanText(b) === tok.text) ||
+          curPool.find((b) => tokenKey(cleanText(b)) === tok.key) ||
           curPool[0];
         if (!btn) continue;
         const poolLenBefore = curPool.length;
