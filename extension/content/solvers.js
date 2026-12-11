@@ -347,21 +347,51 @@
     const triedByGap = new WeakMap();
     const filled = [];
 
-    const isGapCorrect = (el) =>
-      !el ||
-      !el.isConnected ||
-      !isVisible(el) ||
-      isCorrectClass(el) ||
-      !!(el.parentElement && isCorrectClass(el.parentElement)) ||
-      !!(el.closest && el.closest(".correct, .is-correct"));
+    const getGapHost = (el) =>
+      (el && el.closest && el.closest("ef-gapfill-item, ef-selection-gap")) || null;
 
-    const isGapIncorrect = (el) =>
+    const isHostCorrect = (host) =>
       !!(
-        el &&
-        (isIncorrectClass(el) ||
-          (el.parentElement && isIncorrectClass(el.parentElement)) ||
-          (el.closest && el.closest(".incorrect, .is-incorrect")))
+        host &&
+        (isCorrectClass(host) ||
+          (host.querySelector && host.querySelector(".correct, .is-correct")))
       );
+
+    const isHostIncorrect = (host) =>
+      !!(
+        host &&
+        (isIncorrectClass(host) ||
+          (host.querySelector && host.querySelector(".incorrect, .is-incorrect")))
+      );
+
+    const isGapCorrect = (el, host = null) => {
+      const h = host || getGapHost(el);
+      if (h) {
+        if (!h.isConnected) return true;
+        if (isHostCorrect(h)) return true;
+        if (el && el.isConnected && isCorrectClass(el)) return true;
+        return false;
+      }
+      return (
+        !el ||
+        !el.isConnected ||
+        !isVisible(el) ||
+        isCorrectClass(el) ||
+        !!(el.parentElement && isCorrectClass(el.parentElement)) ||
+        !!(el.closest && el.closest(".correct, .is-correct"))
+      );
+    };
+
+    const isGapIncorrect = (el, host = null) => {
+      const h = host || getGapHost(el);
+      return !!(
+        (h && isHostIncorrect(h)) ||
+        (el &&
+          (isIncorrectClass(el) ||
+            (el.parentElement && isIncorrectClass(el.parentElement)) ||
+            (el.closest && el.closest(".incorrect, .is-incorrect"))))
+      );
+    };
 
     const isGapUnfilled = (btn) => {
       if (!btn || !btn.isConnected || !isVisible(btn)) return false;
@@ -383,20 +413,40 @@
       return list;
     };
 
+    const getPendingUnresolvedHosts = () => {
+      const list = [];
+      for (const doc of docs) {
+        for (const h of Array.from(doc.querySelectorAll("ef-gapfill-item, ef-selection-gap"))) {
+          if (!isVisible(h) || isHostCorrect(h)) continue;
+          const btn = h.querySelector && h.querySelector("button.selection-gap-button");
+          if (!btn || !isVisible(btn)) list.push(h);
+        }
+      }
+      return list;
+    };
+
     // Wait for Catalyst's .incorrect shake/release animation on selection gaps and shared-pool drawer options to finish
-    const waitSelectionGapSettle = async (maxMs = 1600) => {
+    const waitSelectionGapSettle = async (maxMs = 2000, waitHost = null) => {
       const start = Date.now();
       while (Date.now() - start < maxMs) {
         let busy = false;
         for (const doc of docs) {
           const nodes = Array.from(
             doc.querySelectorAll(
-              "button.selection-gap-button.incorrect, button.selection-gap-button.is-incorrect, ef-selection-gap.incorrect, ef-selection-gap.is-incorrect, .drawer-option.incorrect, .drawer-option.is-incorrect, .locked, .item-disabled"
+              "ef-gapfill-item.incorrect, ef-gapfill-item.is-incorrect, button.selection-gap-button.incorrect, button.selection-gap-button.is-incorrect, ef-selection-gap.incorrect, ef-selection-gap.is-incorrect, .drawer-option.incorrect, .drawer-option.is-incorrect, .locked, .item-disabled"
             )
           );
           if (nodes.some(isVisible)) {
             busy = true;
             break;
+          }
+        }
+        // If Catalyst temporarily unmounted button.selection-gap-button inside an ef-gapfill-item while animating
+        // a wrong word, wait until the host either marks .correct or re-mounts its button!
+        if (!busy && waitHost && waitHost.isConnected && !isHostCorrect(waitHost)) {
+          const reBtn = waitHost.querySelector && waitHost.querySelector("button.selection-gap-button");
+          if (!reBtn || !isVisible(reBtn)) {
+            busy = true;
           }
         }
         if (!busy) break;
@@ -405,13 +455,23 @@
     };
 
     let activeGapBtn = null;
+    let activeGapHost = null;
 
     for (let guard = 0; guard < 60; guard++) {
-      await waitSelectionGapSettle(1600);
+      await waitSelectionGapSettle(2000, activeGapHost);
       const st = inspectState();
       if (st.canProceed && !isCheckOrSubmitButton(st)) break;
 
-      const gaps = getGapButtons();
+      let gaps = getGapButtons();
+      // If a gap host is still mid-animation (button temporarily unmounted without .correct), wait for it to settle!
+      if (gaps.length === 0 && getPendingUnresolvedHosts().length > 0) {
+        const animWaitStart = Date.now();
+        while (Date.now() - animWaitStart < 2000 && gaps.length === 0) {
+          await sleep(60);
+          gaps = getGapButtons();
+          if (getPendingUnresolvedHosts().length === 0) break;
+        }
+      }
       if (gaps.length === 0) break;
 
       // If all remaining gaps are filled (deferred-check mode) and Check/Submit is enabled, submit before touching gaps
@@ -421,16 +481,25 @@
         if (fastChk.checkBtnEl) {
           await simulateClick(fastChk.checkBtnEl);
           await sleep(160);
-          await waitSelectionGapSettle(1800);
+          await waitSelectionGapSettle(2000);
           activeGapBtn = null;
+          activeGapHost = null;
           E.state.lastOpenedGapEl = null;
           continue;
         }
       }
 
-      // Stay on activeGapBtn until it is verified solved or deferred-placed — never jump ahead before Catalyst grades it!
+      // Stay on activeGapHost / activeGapBtn until it is verified solved or deferred-placed — never jump ahead before Catalyst grades it!
       let gapBtn = null;
+      if (activeGapHost && activeGapHost.isConnected && !isHostCorrect(activeGapHost)) {
+        const hostBtn =
+          activeGapHost.querySelector && activeGapHost.querySelector("button.selection-gap-button");
+        if (hostBtn && isVisible(hostBtn) && !isGapCorrect(hostBtn, activeGapHost) && isGapUnfilled(hostBtn)) {
+          gapBtn = hostBtn;
+        }
+      }
       if (
+        !gapBtn &&
         activeGapBtn &&
         activeGapBtn.isConnected &&
         isVisible(activeGapBtn) &&
@@ -438,12 +507,17 @@
         isGapUnfilled(activeGapBtn)
       ) {
         gapBtn = activeGapBtn;
-      } else {
+      }
+      if (!gapBtn) {
         gapBtn = unfilledGaps[0] || gaps[0];
       }
 
-      if (!triedByGap.has(gapBtn)) triedByGap.set(gapBtn, new Set());
-      const triedSet = triedByGap.get(gapBtn);
+      const gapHost = getGapHost(gapBtn);
+      // Key tried-word history by stable <ef-gapfill-item> host so Catalyst replacing button.selection-gap-button
+      // after a wrong answer NEVER wipes out which words were already tried for this gap!
+      const gapTrackKey = gapHost || gapBtn;
+      if (!triedByGap.has(gapTrackKey)) triedByGap.set(gapTrackKey, new Set());
+      const triedSet = triedByGap.get(gapTrackKey);
 
       // Open drawer specifically for gapBtn (never trust a drawer left open from another gap!)
       let opts = getVisibleDrawerOptionNodes(docs);
@@ -482,7 +556,7 @@
       let candidates = getUntriedEnabled(opts);
 
       // Shared-pool guard: if untried words exist in the drawer but are momentarily .disabled/.incorrect
-      // (still releasing from another gap's rejection animation), wait up to 900ms instead of re-picking a wrong word!
+      // (still releasing from another gap's rejection animation), wait up to 1400ms instead of re-picking a wrong word!
       if (
         candidates.length === 0 &&
         opts.some((o) => {
@@ -491,7 +565,7 @@
         })
       ) {
         const poolWaitStart = Date.now();
-        while (Date.now() - poolWaitStart < 900) {
+        while (Date.now() - poolWaitStart < 1400) {
           await sleep(50);
           opts = getVisibleDrawerOptionNodes(docs);
           candidates = getUntriedEnabled(opts);
@@ -515,6 +589,7 @@
             await sleep(160);
           }
           activeGapBtn = gapBtn;
+          activeGapHost = gapHost;
           E.state.lastOpenedGapEl = null;
           continue;
         }
@@ -540,26 +615,39 @@
       let wordPlaced = false;
       let placedAt = 0;
 
-      while (Date.now() - cStart < 1400) {
+      while (Date.now() - cStart < 2200) {
         await sleep(35);
-        if (isGapCorrect(gapBtn) || isCorrectClass(opt)) {
+        const fast = probeFastStatus(docs);
+        if (isGapCorrect(gapBtn, gapHost) || isCorrectClass(opt)) {
           gapSolved = true;
           break;
         }
-        if (isGapIncorrect(gapBtn) || isIncorrectClass(opt)) {
+        if (isGapIncorrect(gapBtn, gapHost) || isIncorrectClass(opt)) {
           wasWrong = true;
           break;
+        }
+        if (fast.canAdvance) {
+          gapSolved = true;
+          break;
+        }
+        if (gapHost && gapHost.isConnected && (!gapBtn.isConnected || !isVisible(gapBtn))) {
+          // Catalyst unmounted button.selection-gap-button inside <ef-gapfill-item> while grading this choice!
+          // If a brand-new unfilled button re-mounts inside the same host, the choice was rejected (wrong).
+          // Otherwise keep waiting inside this loop for .correct / .incorrect / remount instead of treating
+          // the temporary unmount as solved!
+          const remountedBtn =
+            gapHost.querySelector && gapHost.querySelector("button.selection-gap-button");
+          if (remountedBtn && remountedBtn !== gapBtn && isVisible(remountedBtn) && isGapUnfilled(remountedBtn)) {
+            wasWrong = true;
+            break;
+          }
+          continue;
         }
         const curGapText = cleanText(gapBtn).toLowerCase();
         if (curGapText === wordText.toLowerCase() || !isGapUnfilled(gapBtn)) {
           if (!wordPlaced) {
             wordPlaced = true;
             placedAt = Date.now();
-          }
-          const fast = probeFastStatus(docs);
-          if (fast.canAdvance) {
-            gapSolved = true;
-            break;
           }
           if (fast.hasCheckBtn && Date.now() - placedAt >= 250) {
             break;
@@ -578,16 +666,19 @@
       if (gapSolved) {
         filled.push(wordText);
         activeGapBtn = null;
+        activeGapHost = null;
         E.state.lastOpenedGapEl = null;
         await sleep(100);
         continue;
       }
 
       if (wasWrong) {
-        await waitSelectionGapSettle(1600);
+        await waitSelectionGapSettle(2000, gapHost);
         await sleep(120);
-        // Stay on this exact gapBtn and force fresh drawer open on next iteration
-        activeGapBtn = gapBtn;
+        // Stay on this exact gapHost/gapBtn and force fresh drawer open on next iteration
+        activeGapBtn =
+          (gapHost && gapHost.querySelector && gapHost.querySelector("button.selection-gap-button")) || gapBtn;
+        activeGapHost = gapHost;
         E.state.lastOpenedGapEl = null;
         continue;
       }
@@ -595,19 +686,23 @@
       if (wordPlaced) {
         filled.push(wordText);
         activeGapBtn = null;
+        activeGapHost = null;
         E.state.lastOpenedGapEl = null;
         continue;
       }
 
       // Click produced no state change: reset drawer tracking and retry cleanly
-      activeGapBtn = gapBtn;
+      activeGapBtn =
+        (gapHost && gapHost.querySelector && gapHost.querySelector("button.selection-gap-button")) || gapBtn;
+      activeGapHost = gapHost;
       E.state.lastOpenedGapEl = null;
       await sleep(140);
     }
 
+    await waitSelectionGapSettle(1600);
     const endSt = inspectState();
     return {
-      success: endSt.canProceed || getGapButtons().length === 0,
+      success: endSt.canProceed || (getGapButtons().length === 0 && getPendingUnresolvedHosts().length === 0),
       message: `Solved selection gaps (${filled.length} filled: ${filled.join(", ")})`,
       filled
     };

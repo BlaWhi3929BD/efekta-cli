@@ -4004,3 +4004,99 @@ test("dialogue handles ef-multiple-choice-tap-task slow grading, video-driven av
   assert.equal(armCount, 2, "must stop after 2 suspended AudioContext attempts instead of looping 5 times");
   assert.match(susRes.error || susRes.message || "", /autoplay policy|suspended audiocontext/i);
 });
+
+test("solveSelectionGaps tracks stable ef-gapfill-item host when Catalyst replaces button.selection-gap-button on wrong word", async () => {
+  const h = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const expected = ["other", "trying to", "sense", "sure"];
+  const poolWords = ["sure", "other", "trying to", "sense"];
+  const usedWords = new Set();
+  const lockedWords = new Set();
+  const solvedIdx = new Set();
+  let activeHostIdx = -1;
+  let drawerEl = null;
+
+  const task = new h.FakeElement("ef-gapfill-task");
+  const nextBtn = new h.FakeElement("button", { className: "next-task-button", text: "Next", disabled: true });
+  const hosts = [];
+
+  const renderDrawer = () => {
+    if (drawerEl) drawerEl.remove();
+    drawerEl = new h.FakeElement("div", { className: "selection-drawer" });
+    for (const w of poolWords) {
+      const isDis = usedWords.has(w) || lockedWords.has(w);
+      drawerEl.appendChild(
+        new h.FakeElement("div", {
+          className: `drawer-option ${isDis ? "disabled" : "deselected"}`,
+          text: w,
+          onclick() {
+            if (isDis || activeHostIdx < 0) return;
+            const idx = activeHostIdx;
+            const host = hosts[idx];
+            // Catalyst IMMEDIATELY unmounts button.selection-gap-button on click (both correct & wrong!)
+            host.children = [];
+            host.childNodes = [];
+            if (w === expected[idx]) {
+              usedWords.add(w);
+              solvedIdx.add(idx);
+              host.classList.add("correct");
+              host.appendChild(new h.FakeElement("ef-rich-text", { text: w }));
+              if (drawerEl) {
+                drawerEl.remove();
+                drawerEl = null;
+              }
+              if (solvedIdx.size === expected.length) {
+                nextBtn.disabled = false;
+              }
+            } else {
+              // Wrong word: temporarily mounts non-correct <ef-rich-text>, disables word in pool,
+              // then flashes .incorrect and remounts a BRAND-NEW button.selection-gap-button after 260ms!
+              lockedWords.add(w);
+              host.appendChild(new h.FakeElement("ef-rich-text", { text: w }));
+              if (drawerEl) renderDrawer();
+              setTimeout(() => {
+                host.classList.add("incorrect");
+              }, 80);
+              setTimeout(() => {
+                host.classList.remove("incorrect");
+                lockedWords.delete(w);
+                mountButton(idx);
+                if (drawerEl) renderDrawer();
+              }, 280);
+            }
+          }
+        })
+      );
+    }
+    h.doc.body.appendChild(drawerEl);
+  };
+
+  const mountButton = (idx) => {
+    const host = hosts[idx];
+    host.children = [];
+    host.childNodes = [];
+    host.appendChild(
+      new h.FakeElement("button", {
+        className: "selection-gap-button ng-star-inserted",
+        text: "Blank 1 of 1",
+        onclick() {
+          activeHostIdx = idx;
+          renderDrawer();
+        }
+      })
+    );
+  };
+
+  for (let i = 0; i < expected.length; i++) {
+    const host = new h.FakeElement("ef-gapfill-item", { className: "paragraph ng-star-inserted" });
+    hosts.push(host);
+    mountButton(i);
+    task.appendChild(host);
+  }
+  h.doc.body.appendChild(task);
+  h.doc.body.appendChild(nextBtn);
+
+  const res = await h.dispatchCommand({ action: "solve_gaps" });
+  assert.equal(res.success, true, `ef-gapfill-item solve_gaps failed: ${res.message}`);
+  assert.equal(solvedIdx.size, 4, "all 4 ef-gapfill-item gaps must be solved despite button replacement");
+  assert.equal(nextBtn.disabled, false);
+});
