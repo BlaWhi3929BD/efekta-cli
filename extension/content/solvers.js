@@ -1528,7 +1528,7 @@
 
     if (clickedCheck) {
       const seqWaitStart = Date.now();
-      while (Date.now() - seqWaitStart < 1800) {
+      while (Date.now() - seqWaitStart < 3500) {
         await sleep(50);
         if (probeFastStatus(docs).canAdvance) break;
         const poolNow = Array.from(unorderedList.querySelectorAll("button.item, button")).filter(isVisible);
@@ -1565,10 +1565,18 @@
     let orderedList = null;
     let unorderedList = null;
     for (const doc of docs) {
-      const container = doc.querySelector("ef-sequencing-tap-option-task");
-      if (container) {
-        orderedList = container.querySelector(".ordered-item-container, ol");
-        unorderedList = container.querySelector(".unordered-item-container, ul");
+      const containers = Array.from(doc.querySelectorAll("ef-sequencing-tap-option-task")).filter(isVisible);
+      // Prefer a visible container that currently holds pool buttons (avoids grabbing a fading-out previous question!)
+      const activeContainer =
+        containers.find((c) => {
+          const ul = c.querySelector(".unordered-item-container, ul");
+          return ul && Array.from(ul.querySelectorAll("button.item, button")).some(isVisible);
+        }) ||
+        containers[containers.length - 1] ||
+        doc.querySelector("ef-sequencing-tap-option-task");
+      if (activeContainer) {
+        orderedList = activeContainer.querySelector(".ordered-item-container, ol");
+        unorderedList = activeContainer.querySelector(".unordered-item-container, ul");
         break;
       }
     }
@@ -1681,7 +1689,7 @@
         scanOrderedFeedback(expectedTotalLen, prefixBefore);
 
         const wStart = Date.now();
-        while (Date.now() - wStart < 1800) {
+        while (Date.now() - wStart < 4500) {
           await sleep(25);
           scanOrderedFeedback(expectedTotalLen, prefixBefore);
           if (probeFastStatus(docs).canAdvance) {
@@ -1723,6 +1731,17 @@
             return { success: true, message: `Auto-sequenced sentence in ${rounds} round(s)`, rounds };
           }
           pool = getPoolBtns();
+        } else {
+          // Wait up to 2.5s if tokens are still animating back into the pool or a new question is mounting
+          const waitPoolStart = Date.now();
+          while (Date.now() - waitPoolStart < 2500) {
+            await sleep(50);
+            if (probeFastStatus(docs).canAdvance) {
+              return { success: true, message: `Auto-sequenced sentence in ${rounds} round(s)`, rounds };
+            }
+            pool = getPoolBtns();
+            if (pool.length > 0) break;
+          }
         }
         if (pool.length === 0) break;
       }

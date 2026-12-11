@@ -32,6 +32,21 @@
     const actEls = (st.elements || []).filter((e) => e.type === "activity_nav");
     if (actEls.length === 0) return null;
 
+    // Condensed/narrow Catalyst headers render pager arrows ("Previous activity" | "3 / 6" | "Next activity")
+    // instead of individual per-activity progress pills. Never mistake those pager buttons for 0% activities!
+    if (
+      actEls.some((a) => {
+        const txt = (a.text || "").trim().toLowerCase();
+        return (
+          /\b(previous|next)\s+activity\b/.test(txt) ||
+          /^\d+\s*\/\s*\d+$/.test(txt) ||
+          /\bcondensed\b/.test((a.className || "").toLowerCase())
+        );
+      })
+    ) {
+      return null;
+    }
+
     const items = [];
     let summaryEl = null;
     for (const a of actEls) {

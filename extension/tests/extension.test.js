@@ -3710,3 +3710,41 @@ test("solveOrderSentence remembers green tokens flashed on Check and pins them i
   assert.equal(submittedRounds.length, 2, `expected 2 rounds using green-word memory, got ${submittedRounds.length}: ${JSON.stringify(submittedRounds)}`);
   assert.deepEqual(submittedRounds[1], target);
 });
+
+test("condensed activity navigator (Previous activity | 3 / 6 | Next activity) is ignored by step planner", async () => {
+  const h = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  let prevClicked = false;
+  const nav = new h.FakeElement("ef-activity-navigator");
+  nav.appendChild(
+    new h.FakeElement("button", {
+      text: "Previous activity",
+      onclick() {
+        prevClicked = true;
+      }
+    })
+  );
+  nav.appendChild(new h.FakeElement("div", { className: "wp selected condensed", text: "3 / 6" }));
+  nav.appendChild(new h.FakeElement("button", { text: "Next activity" }));
+  h.doc.body.appendChild(nav);
+
+  const nextBtn = new h.FakeElement("button", { className: "next-task-button", text: "Next", disabled: true });
+  h.doc.body.appendChild(
+    new h.FakeElement("button", {
+      className: "option-button",
+      text: "Correct choice",
+      onclick() {
+        this.classList.add("correct");
+        nextBtn.disabled = false;
+      }
+    })
+  );
+  h.doc.body.appendChild(new h.FakeElement("button", { className: "option-button", text: "Other choice" }));
+  h.doc.body.appendChild(nextBtn);
+
+  const st = await h.dispatchCommand({ action: "status" });
+  assert.equal(h.win.__efekta.analyzeStepActivities(st.data), null);
+
+  const res = await h.dispatchCommand({ action: "autopilot", target: "2" });
+  assert.equal(res.success, true);
+  assert.equal(prevClicked, false, "step planner must NEVER click Previous activity on condensed header");
+});
