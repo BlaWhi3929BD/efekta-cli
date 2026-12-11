@@ -3887,3 +3887,120 @@ test("background.js does not fall through to empty top frame after live study pl
   assert.equal(ws.sent[1].success, false);
   assert.equal(ws.sent[1].error, "Element opt-99 not found");
 });
+
+test("dialogue handles ef-multiple-choice-tap-task slow grading, video-driven avatar context, and suspended AudioContext", async () => {
+  // 1. Mid-dialogue tap mode inside ef-stimulus-driven-tasks with slow (>550ms) wrong-option grading
+  const h = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const nav = new h.FakeElement("ef-activity-navigator");
+  nav.appendChild(new h.FakeElement("div", { className: "wp selected", text: "Activity 1 of 1, 43% complete" }));
+  nav.appendChild(new h.FakeElement("div", { className: "wp", text: "Step summary" }));
+  h.doc.body.appendChild(nav);
+
+  const host = new h.FakeElement("ef-stimulus-driven-tasks");
+  const vid = new h.FakeElement("video");
+  vid.paused = true;
+  vid.ended = false;
+  vid.duration = 37.76;
+  vid.currentTime = 14.49;
+  host.appendChild(vid);
+
+  const tapTask = new h.FakeElement("ef-multiple-choice-tap-task");
+  let opted2 = false;
+  let turnDone = false;
+  const nextBtn = new h.FakeElement("button", {
+    className: "next-task-button",
+    text: "Next",
+    disabled: true,
+    onclick() {
+      if (!this.disabled) {
+        turnDone = true;
+        h.doc.body.children = [];
+        h.doc.body.childNodes = [];
+        const sum = new h.FakeElement("ef-end-of-activity-summary", {
+          text: "Correct answers: 7 / 7 Activity: Passed"
+        });
+        sum.appendChild(new h.FakeElement("button", { text: "Next" }));
+        h.doc.body.appendChild(sum);
+      }
+    }
+  });
+
+  const wrap1 = new h.FakeElement("ef-multiple-choice-tap-task-response-option", { className: "tap-option" });
+  const btn1 = new h.FakeElement("button", {
+    className: "option-button not-assessed",
+    text: "New Age Transport is moving its headquarters abroad.",
+    onclick() {
+      // Simulate Catalyst's slow (>550ms) wrong-answer grading animation
+      setTimeout(() => {
+        btn1.classList.add("is-selected");
+        btn1.classList.add("incorrect");
+        btn1.disabled = true;
+      }, 560);
+    }
+  });
+  wrap1.appendChild(btn1);
+
+  const wrap2 = new h.FakeElement("ef-multiple-choice-tap-task-response-option", { className: "tap-option" });
+  const btn2 = new h.FakeElement("button", {
+    className: "option-button not-assessed",
+    text: "What's really surprising is the payments to doctors.",
+    onclick() {
+      opted2 = true;
+      btn2.classList.add("correct");
+      nextBtn.disabled = false;
+    }
+  });
+  wrap2.appendChild(btn2);
+
+  tapTask.appendChild(wrap1);
+  tapTask.appendChild(wrap2);
+  host.appendChild(tapTask);
+  h.doc.body.appendChild(host);
+  h.doc.body.appendChild(nextBtn);
+
+  const st0 = (await h.dispatchCommand({ action: "status" })).data;
+  assert.equal(st0.exerciseType, "multiple_choice");
+  assert.equal(
+    h.win.__efekta.isAvatarContext(st0),
+    true,
+    "ef-stimulus-driven-tasks + video + tap-task must remain in avatar context"
+  );
+
+  const dRes = await h.dispatchCommand({ action: "dialogue", target: "" });
+  assert.equal(dRes.success, true, `tap-mode dialogue failed: ${dRes.message || dRes.error}`);
+  assert.equal(opted2, true, "must continue to opt-2 after slow-grading opt-1 instead of aborting");
+  assert.equal(turnDone, true, "must advance through summary cleanly");
+
+  // 2. Suspended AudioContext stops cleanly after 2 attempts with clear Autoplay Policy message
+  const hSus = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const sTask = new hSus.FakeElement("ef-multiple-choice-speech-task");
+  sTask.appendChild(new hSus.FakeElement("ef-multiple-choice-speech-task-response-option", { className: "response-option", text: "A: First reply" }));
+  sTask.appendChild(new hSus.FakeElement("ef-multiple-choice-speech-task-response-option", { className: "response-option", text: "B: Second reply" }));
+  sTask.appendChild(new hSus.FakeElement("button", { className: "audio-recorder-btn", attrs: { "aria-label": "Start recording" } }));
+  hSus.doc.body.appendChild(sTask);
+
+  let armCount = 0;
+  let susSession = null;
+  hSus.doc.addEventListener("efekta:in", (ev) => {
+    const req = JSON.parse(ev.detail);
+    let reply = { reqId: req.reqId, ok: true };
+    if (req.type === "prepareTone") {
+      reply = { reqId: req.reqId, ok: true, source: "fallback-tone", durationMs: 300 };
+    } else if (req.type === "arm") {
+      armCount++;
+      susSession = { ctxState: "suspended", stoppedByPage: false, playEndedAt: 0 };
+      reply = { reqId: req.reqId, ok: true, id: armCount };
+    } else if (req.type === "status") {
+      reply = { reqId: req.reqId, ok: true, session: susSession };
+    } else if (req.type === "disarm") {
+      susSession = null;
+      reply = { reqId: req.reqId, ok: true };
+    }
+    hSus.doc.dispatchEvent({ type: "efekta:out", detail: JSON.stringify(reply) });
+  });
+
+  const susRes = await hSus.dispatchCommand({ action: "dialogue", target: "" });
+  assert.equal(susRes.success, false);
+  assert.equal(armCount, 2, "must stop after 2 suspended AudioContext attempts instead of looping 5 times");
+  assert.match(susRes.error || susRes.message || "", /autoplay policy|suspended audiocontext/i);
+});

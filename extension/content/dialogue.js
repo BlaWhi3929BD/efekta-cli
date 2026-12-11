@@ -192,7 +192,8 @@
     return null;
   }
 
-  // True while we are inside an avatar dialogue activity (even during the avatar video between questions).
+  // True while we are inside an avatar dialogue activity (even during the avatar video between questions
+  // or after Catalyst switches the dialogue to tap-to-answer `ef-multiple-choice-tap-task` turns).
   // `next` must NEVER seek the video there - seeking skips every question and fails the step.
   function isAvatarContext(st) {
     if (isSummaryVisible()) {
@@ -200,11 +201,18 @@
       return false;
     }
     st = st || inspectState();
+    const docs = getAllDocs();
+    const hasVideoStimulusDriven =
+      !st.isProgressTest &&
+      docs.some((d) => {
+        const host = d.querySelector("ef-stimulus-driven-tasks");
+        return !!(host && host.querySelector("video"));
+      });
     if (
       st.exerciseType === "lesson_overview" ||
       st.exerciseType === "lesson_completed" ||
       st.exerciseType === "course_overview" ||
-      st.exerciseType === "multiple_choice" ||
+      (st.exerciseType === "multiple_choice" && !hasVideoStimulusDriven) ||
       st.exerciseType === "progress_test_choice" ||
       st.exerciseType === "selection_gaps" ||
       st.exerciseType === "fill_in_the_blanks" ||
@@ -218,7 +226,6 @@
       avatarStickyAt = 0;
       return false;
     }
-    const docs = getAllDocs();
     // A 1-activity final video step (act-1 + act-2: summary) with a video player or speech/dialogue task is an avatar dialogue
     const plan = analyzeStepActivities(st);
     const isSingleVideoFinalStep =
@@ -227,11 +234,12 @@
       st.exerciseType === "video_stage" &&
       docs.some((d) =>
         d.querySelector(
-          "ef-multiple-choice-speech-task, ef-video-dialogue, [class*='dialogue'], [class*='avatar']"
+          "ef-multiple-choice-speech-task, ef-video-dialogue, ef-stimulus-driven-tasks, [class*='dialogue'], [class*='avatar']"
         )
       );
     const hit =
       st.exerciseType === "speaking_avatar" ||
+      hasVideoStimulusDriven ||
       isSingleVideoFinalStep ||
       docs.some((d) =>
         d.querySelector("ef-multiple-choice-speech-task, ef-video-dialogue")
@@ -360,9 +368,24 @@
       return { success: true, tapped: true, option: null };
     }
 
-    const opts = parseDialogueOptions(st0);
+    const isTapTaskDom = getAllDocs().some((d) =>
+      d.querySelector("ef-multiple-choice-tap-task, ef-multiple-choice-tap-task-response-option")
+    );
+    const tapModeConfirmed = isTapTaskDom || !hasActiveMic(st0);
+
+    // If tap mode is active and the avatar video is still playing up to the pause cue, wait briefly before clicking
+    if (tapModeConfirmed) {
+      const waitPlayStart = Date.now();
+      while (Date.now() - waitPlayStart < 2500) {
+        const m = getMediaStatus();
+        if (!m.isPlaying || m.paused || m.ended) break;
+        await sleep(120);
+      }
+    }
+
+    const opts = parseDialogueOptions(inspectState());
     if (opts.length === 0) {
-      return { success: false, tapNotActive: true };
+      return { success: false, tapNotActive: !tapModeConfirmed };
     }
 
     const candidates = opts
@@ -388,14 +411,29 @@
 
       const hostEl =
         (choiceEl.closest &&
-          choiceEl.closest("ef-multiple-choice-speech-task-response-option, .response-option")) ||
+          choiceEl.closest(
+            "ef-multiple-choice-tap-task-response-option, ef-multiple-choice-speech-task-response-option, .response-option, .tap-option"
+          )) ||
         choiceEl;
+      if (
+        choiceEl.disabled === true ||
+        choiceEl.getAttribute("aria-disabled") === "true" ||
+        isIncorrectClass(choiceEl) ||
+        isIncorrectClass(hostEl)
+      ) {
+        triedTapTexts.add(opt.text.toLowerCase());
+        sawAnyGradingSignal = true;
+        continue;
+      }
+
       await simulateClick(choiceEl);
 
       let solved = false;
       let markedWrong = false;
       const wStart = Date.now();
-      while (Date.now() - wStart < 420) {
+      // Catalyst's tap-mode grading animation/buzzer can take 500-900ms; break immediately once graded!
+      const pollTimeoutMs = tapModeConfirmed ? 1100 : 500;
+      while (Date.now() - wStart < pollTimeoutMs) {
         await sleep(45);
         const fast = probeFastStatus();
         if (fast.canAdvance) {
@@ -427,6 +465,8 @@
         if (
           isIncorrectClass(choiceEl) ||
           isIncorrectClass(hostEl) ||
+          choiceEl.disabled === true ||
+          choiceEl.getAttribute("aria-disabled") === "true" ||
           (hostEl.querySelector && hostEl.querySelector(".incorrect, .is-incorrect")) ||
           fast.hasIncorrectFeedback
         ) {
@@ -449,8 +489,9 @@
       if (postSt.canProceed && !isCheckOrSubmitButton(postSt)) {
         return { success: true, tapped: true, option: opt };
       }
-      // If clicking produced zero DOM response at all, tap-to-answer mode is likely not unlocked yet
-      if (!sawAnyGradingSignal) {
+      // Only bail out early to probe speech mode if a live mic is still present (tap mode not yet confirmed).
+      // When ef-multiple-choice-tap-task is already active, continue through all remaining options!
+      if (!tapModeConfirmed && !sawAnyGradingSignal) {
         return { success: false, tapNotActive: true };
       }
       triedTapTexts.add(opt.text.toLowerCase());
@@ -460,7 +501,7 @@
     if (mc && mc.success) {
       return { success: true, tapped: true, option: pool[0], message: mc.message };
     }
-    return { success: false, tapNotActive: !sawAnyGradingSignal };
+    return { success: false, tapNotActive: !tapModeConfirmed && !sawAnyGradingSignal };
   }
 
   // `dialogue [picks] [once] [tts]` - answers ALL avatar turns in one command:
@@ -477,6 +518,7 @@
     let scenario = "";
     let turnSpeechAttempts = 0;
     let failedSpeechAttempts = 0;
+    let suspendedAudioAttempts = 0;
     let ttsFailureCount = 0;
     let tapModeUnlocked = false;
     let consecutiveFailedTurns = 0;
@@ -490,6 +532,7 @@
     const resetTurnState = () => {
       turnSpeechAttempts = 0;
       failedSpeechAttempts = 0;
+      suspendedAudioAttempts = 0;
       triedTapTexts.clear();
       triedSpeechTexts.clear();
     };
@@ -732,6 +775,22 @@
             how: res && res.via === "tap" ? "tap_mode" : how
           });
         } else {
+          if (res && res.audioContextSuspended && !res.rejected && hasActiveMic(after) && !findTapModeSwitchButton()) {
+            suspendedAudioAttempts++;
+            if (suspendedAudioAttempts >= 2) {
+              const msg =
+                "Dialogue stopped: browser Autoplay Policy suspended AudioContext (click once inside the Efekta tab or allow Audio autoplay for study.better.efekta.com, then re-run).";
+              return {
+                success: false,
+                error: msg,
+                message: msg,
+                turns
+              };
+            }
+          } else {
+            suspendedAudioAttempts = 0;
+          }
+
           if (res && (res.micRecorded || res.rejected || res.success)) {
             failedSpeechAttempts++;
           }

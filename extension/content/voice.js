@@ -355,9 +355,15 @@
       const recordWaitMs = Math.min(minPlayMs + 1200, 15000);
       const recStart = Date.now();
       let stoppedAutomatically = false;
+      let sawRunningCtx = false;
+      let sawSuspendedCtx = false;
       while (Date.now() - recStart < recordWaitMs) {
         await sleep(150);
         const vStat = await callVoiceBridge({ type: "status" });
+        if (vStat && vStat.session) {
+          if (vStat.session.ctxState === "running") sawRunningCtx = true;
+          else if (vStat.session.ctxState === "suspended") sawSuspendedCtx = true;
+        }
         if (Date.now() - recStart > 1200 && (!vStat || !vStat.session)) {
           log.push("Recording session did not start, aborting wait");
           break;
@@ -473,11 +479,17 @@
       }
 
       const endSt = inspectState();
+      const audioContextSuspended =
+        !sawRunningCtx && sawSuspendedCtx && !stoppedAutomatically && !wasRejected && !endSt.canProceed;
+      if (audioContextSuspended) {
+        log.push("AudioContext stayed suspended (browser Autoplay Policy requires a user click in the Efekta tab or Audio autoplay permission).");
+      }
       return {
         success: true,
         accepted: !!endSt.canProceed,
         rejected: wasRejected,
         micRecorded: true,
+        audioContextSuspended,
         message: `Spoke "${targetPhrase}" (${preparedClip.source})`,
         spokenText: targetPhrase,
         source: preparedClip.source,
