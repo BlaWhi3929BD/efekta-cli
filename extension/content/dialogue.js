@@ -523,6 +523,7 @@
     let tapModeUnlocked = false;
     let consecutiveFailedTurns = 0;
     let emptyOptPolls = 0;
+    let videoRewinds = 0;
     let lastTurnSig = "";
     const triedTapTexts = new Set();
     const triedSpeechTexts = new Set();
@@ -589,6 +590,7 @@
 
       // 2. If no response options are visible yet, ensure avatar video is playing (Firefox autoplay fix!) and wait briefly
       if (opts.length === 0) {
+        const targetVideoRate = videoRewinds > 0 ? 1.5 : 4;
         if (media.hasVideo && media.ended && emptyOptPolls >= 3) {
           const plan = analyzeStepActivities(st);
           if (plan && plan.items[0] && plan.items[0].pct >= 70) {
@@ -603,42 +605,53 @@
               turns
             };
           }
-          // If clip ended at <70% without mounting options (e.g. premature synthetic ended), rewind clip to 0 and play muted!
+          // If clip ended at <70% without mounting options (e.g. premature synthetic ended or missed cue),
+          // rewind clip to 0 and replay at conservative 1.5x muted so every cue triggers!
+          videoRewinds++;
           for (const doc of getAllDocs()) {
             doc.querySelectorAll("video").forEach((v) => {
               try {
                 v.muted = true;
                 v.defaultMuted = true;
+                v.playbackRate = 1.5;
                 v.currentTime = 0;
                 const p = v.play();
                 if (p && typeof p.catch === "function") p.catch(() => {});
               } catch (_) {}
             });
           }
-        } else if (media.hasVideo && media.paused && !media.ended) {
+        } else if (media.hasVideo && !media.ended) {
           for (const doc of getAllDocs()) {
             doc.querySelectorAll("video").forEach((v) => {
               try {
-                if (v.paused && !v.ended) {
+                if (!v.ended) {
                   v.muted = true;
                   v.defaultMuted = true;
-                  const p = v.play();
-                  if (p && typeof p.catch === "function") p.catch(() => {});
+                  if (!v.playbackRate || v.playbackRate < targetVideoRate) {
+                    v.playbackRate = targetVideoRate;
+                  }
+                  if (v.paused) {
+                    const p = v.play();
+                    if (p && typeof p.catch === "function") p.catch(() => {});
+                  }
                 }
               } catch (_) {}
             });
-            const playBtn = Array.from(
-              doc.querySelectorAll("button[aria-label^='Play'], button.btn, button[data-qa='media-playback-control']")
-            ).find((b) => isVisible(b) && /^play(\s+audio|\s+video)?$/i.test(cleanText(b)));
-            if (playBtn) {
-              simulateClick(playBtn).catch(() => {});
+            if (media.paused) {
+              const playBtn = Array.from(
+                doc.querySelectorAll("button[aria-label^='Play'], button.btn, button[data-qa='media-playback-control']")
+              ).find((b) => isVisible(b) && /^play(\s+audio|\s+video)?$/i.test(cleanText(b)));
+              if (playBtn) {
+                simulateClick(playBtn).catch(() => {});
+              }
             }
           }
         }
         emptyOptPolls++;
         const waitingForMedia = !!(media.isPlaying || (media.hasVideo && !media.ended));
         const inAvatar = isAvatarContext(st);
-        const maxEmptyPolls = waitingForMedia ? 150 : inAvatar ? 45 : 8;
+        const pollMs = waitingForMedia ? 200 : 350;
+        const maxEmptyPolls = waitingForMedia ? 220 : inAvatar ? 45 : 8;
         if (emptyOptPolls >= maxEmptyPolls) {
           return {
             success: false,
@@ -647,7 +660,7 @@
             turns
           };
         }
-        await sleep(350);
+        await sleep(pollMs);
         guard = Math.max(0, guard - 1);
         continue;
       }
