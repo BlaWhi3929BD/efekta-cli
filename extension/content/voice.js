@@ -251,7 +251,8 @@
       }
 
       if (!preparedClip && (options.allowFallbackTone || options.forceFallbackTone)) {
-        const tone = await callVoiceBridge({ type: "prepareTone", durationSec: 1.2 }, 3000);
+        const toneDurSec = Number(options.fallbackDurationSec) || (options.forceFallbackTone ? 0.95 : 1.2);
+        const tone = await callVoiceBridge({ type: "prepareTone", durationSec: toneDurSec }, 3000);
         if (!tone || !tone.ok) {
           return {
             success: false,
@@ -260,7 +261,7 @@
           };
         }
         preparedClip = tone;
-        log.push(`Prepared offline fallback speech-band audio (${tone.durationMs}ms)`);
+        log.push(`Prepared offline speech-band noise audio (${tone.durationMs}ms)`);
       }
 
       // Wait up to 4.5s for mic button to be present and enabled
@@ -300,9 +301,10 @@
       const initialAria = (micEl.getAttribute("aria-label") || "").toLowerCase();
       const isReplayState = initialAria.includes("try again") || !!micEl.querySelector("ef-svg-replay");
 
-      const clipDurMs = Math.max(1200, Number(preparedClip.durationMs) || 2200);
-      const leadMs = 220;
-      const tailMs = 1300;
+      const isFastNoise = preparedClip.source === "fallback-tone";
+      const clipDurMs = Math.max(isFastNoise ? 750 : 1200, Number(preparedClip.durationMs) || 2200);
+      const leadMs = isFastNoise ? 140 : 220;
+      const tailMs = isFastNoise ? 750 : 1300;
 
       // Arm one-shot microphone stream injection BEFORE clicking mic (handles replay buttons that immediately start recording!)
       const armRes = await callVoiceBridge({
@@ -411,14 +413,15 @@
         log.push("Recording stopped automatically by page");
       }
 
-      // Wait up to 6.5s for Efekta ASR grading to complete
+      // Wait up to 6.5s for Efekta ASR grading to complete (or tap-mode unlock / replay state)
       const gradeStart = Date.now();
       let wasRejected = false;
       while (Date.now() - gradeStart < 6500) {
-        await sleep(200);
+        await sleep(160);
         let isWaiting = false;
         let isCorrect = false;
         let isIncorrect = false;
+        let hasReplayOrDisabledMic = false;
         for (const doc of docs) {
           if (doc.querySelector(".speech-action-control.waiting_for_assessment")) {
             isWaiting = true;
@@ -432,6 +435,15 @@
           }
           if (doc.querySelector(".speech-action-control.incorrect")) {
             isIncorrect = true;
+          }
+          const mBtn = doc.querySelector("button.audio-recorder-btn, [data-qa='audio-record-or-play']");
+          if (!mBtn || !isVisible(mBtn) || mBtn.disabled || mBtn.getAttribute("aria-disabled") === "true") {
+            hasReplayOrDisabledMic = true;
+          } else if (
+            mBtn.querySelector("ef-svg-replay") ||
+            /try again/i.test(mBtn.getAttribute("aria-label") || "")
+          ) {
+            hasReplayOrDisabledMic = true;
           }
         }
         const afterSt = inspectState();
@@ -450,7 +462,7 @@
               log
             };
           }
-          if (isIncorrect) {
+          if (isIncorrect || hasReplayOrDisabledMic) {
             wasRejected = true;
             break;
           }

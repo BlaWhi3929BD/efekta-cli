@@ -3268,12 +3268,14 @@ test("order_dialogue cdkSort skips locked items in step count and solveOrderDial
   );
 });
 
-test("speaking_avatar unlocks tap-to-answer after 3 failed speech attempts (even when TTS fails) and never blindly skips turn 1", async () => {
-  // 1. Offline TTS failure -> prepareTone triggers 3 mic submissions -> unlocks tap-to-answer -> solves both turns without skipping!
+test("speaking_avatar unlocks tap-to-answer via 3 unrecognized noise bursts (zero TTS calls in autopilot) and never blindly skips turn 1", async () => {
+  // 1. Autopilot uses 3 short noise bursts directly (no TTS roundtrip) -> unlocks tap-to-answer -> solves both turns without skipping!
   const h = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  let ttsCallsInAuto = 0;
   h.setRuntimeHook((msg) => {
     if (msg && msg.type === "SYNTH_TTS_B64") {
-      return { ok: false, error: "NetworkError when attempting to fetch resource." };
+      ttsCallsInAuto++;
+      return { ok: true, b64: "QQ==", mime: "audio/mpeg", source: "tts" };
     }
     return undefined;
   });
@@ -3420,8 +3422,9 @@ test("speaking_avatar unlocks tap-to-answer after 3 failed speech attempts (even
   const res = await h.dispatchCommand({ action: "autopilot", target: "8" });
   assert.equal(res.success, true, `autopilot failed: ${res.message}`);
   assert.equal(turnNum, 3, "both avatar dialogue turns must be completed");
-  assert.equal(micClicksTurn1, 3, "must attempt exactly 3 speech tries to unlock tap-to-answer mode");
-  assert.ok(tonePreparedCount >= 3, "offline prepareTone fallback must run when TTS fails");
+  assert.equal(micClicksTurn1, 3, "must attempt exactly 3 noise bursts to unlock tap-to-answer mode");
+  assert.equal(ttsCallsInAuto, 0, "autopilot should use fast offline noise bursts directly instead of TTS");
+  assert.ok(tonePreparedCount >= 3, "prepareTone must run 3 times to trigger unrecognized-speech tap unlock");
   assert.equal(skipClicks, 0, "must NEVER skip the dialogue when tap-to-answer unlocks");
 
   // 2. If turn 1 fails completely (mic broken AND tap mode never unlocks), executeDialogue must NOT blindly click Skip!

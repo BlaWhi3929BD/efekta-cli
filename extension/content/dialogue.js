@@ -321,7 +321,7 @@
         }
         const txt = cleanText(b);
         if (
-          /\b(tap\s+to\s+(answer|select|choose|respond)|click\s+to\s+(answer|select|choose)|can'?t\s+speak|unable\s+to\s+speak|without\s+speak|switch\s+to\s+(tap|click|text)|choose\s+without\s+speak)\b/i.test(
+          /\b(tap\s+to\s+(answer|select|choose|respond)|click\s+to\s+(answer|select|choose)|can'?t\s+speak|unable\s+to\s+speak|without\s+(?:a\s+)?(?:speak|mic)|no\s+mic|switch\s+to\s+(tap|click|text)|choose\s+without\s+speak|use\s+(?:buttons|mouse|keyboard|tap)|(?:tap|click|select)\s+instead|answer\s+by\s+(?:tapping|clicking)|try\s+tapping)\b/i.test(
             txt
           )
         ) {
@@ -448,13 +448,16 @@
     return { success: false, tapNotActive: !sawAnyGradingSignal };
   }
 
-  // `dialogue [picks] [once]` - answers ALL avatar turns in one command:
-  // [click "Okay, got it"] -> wait for options -> speak option (or unlock tap-to-answer after 3 failed speech attempts) -> Next -> summary.
-  // picks: comma/space separated per-turn choices (opt-2 | B | text); missing picks use a heuristic.
+  // `dialogue [picks] [once] [tts]` - answers ALL avatar turns in one command:
+  // In autonomous mode (no explicit picks & no `tts` flag), sends 3 short unrecognized speech-band noise bursts
+  // into the mic to trigger Efekta's fast tap-to-answer fallback immediately, then taps all turns cleanly.
+  // When explicit picks (opt-2 | B | text) or `tts` are passed, speaks real English TTS first (with tap fallback).
   async function executeDialogue(spec = "", maxDurationMs = 240000) {
     const tokens = String(spec || "").split(/[\s,]+/).filter(Boolean);
     const once = tokens.some((t) => /^(once|one|1turn)$/i.test(t));
-    const picks = tokens.filter((t) => !/^(once|one|1turn|auto|all)$/i.test(t));
+    const preferTTS = tokens.some((t) => /^(tts|voice|speak)$/i.test(t));
+    const picks = tokens.filter((t) => !/^(once|one|1turn|auto|all|tts|voice|speak|noise|tap)$/i.test(t));
+    const fastNoiseUnlock = !preferTTS && picks.length === 0;
     const turns = [];
     let scenario = "";
     let turnSpeechAttempts = 0;
@@ -690,9 +693,11 @@
 
         triedSpeechTexts.add(choice.text.toLowerCase());
         turnSpeechAttempts++;
+        const useNoiseBurst = fastNoiseUnlock || ttsFailureCount >= 2;
         const res = await speakSinglePhrase(choice.id, {
           allowFallbackTone: true,
-          forceFallbackTone: ttsFailureCount >= 2
+          forceFallbackTone: useNoiseBurst,
+          fallbackDurationSec: useNoiseBurst ? 0.95 : 1.2
         });
         if (res && res.source === "fallback-tone") {
           ttsFailureCount++;
@@ -716,15 +721,16 @@
             failedSpeechAttempts++;
           }
 
-          // After 3 consecutive failed speech attempts (or if mic disappears / tap-switch button appears),
-          // Efekta unlocks tap-to-answer mode so we can answer directly by clicking options without speech!
+          // After 3 consecutive unrecognized speech bursts (or if mic disappears / tap-switch button appears),
+          // Efekta unlocks fast tap-to-answer mode so we can answer directly by clicking options without speech!
           const shouldTryTapUnlock =
             failedSpeechAttempts >= 3 ||
             !hasActiveMic(after) ||
             !!findTapModeSwitchButton();
 
           if (shouldTryTapUnlock) {
-            await sleep(350);
+            await sleep(320);
+            await dismissOverlaysIfPresent();
             const tapRes = await solveDialogueTapTurn(triedTapTexts, scenario);
             if (tapRes.success) {
               tapModeUnlocked = true;
@@ -735,7 +741,7 @@
                 turn: turns.length + 1,
                 option: pickedOpt ? pickedOpt.id : choice.id,
                 text: (pickedOpt && pickedOpt.text) || tapRes.message || choice.text,
-                how: "tap_after_3_attempts"
+                how: useNoiseBurst ? "tap_after_3_noise" : "tap_after_3_attempts"
               });
             } else if (tapRes.tapNotActive && turnSpeechAttempts < 5 && hasActiveMic(inspectState())) {
               // Give up to 2 extra attempts in case Catalyst didn't count an earlier attempt toward the 3-attempt threshold

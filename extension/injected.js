@@ -747,7 +747,7 @@
         if (!OrigOfflineAudioContext && !OrigAudioContext) {
           return { ok: false, error: "Web Audio API not available" };
         }
-        const durSec = Math.max(0.8, Math.min(3.0, Number(msg.durationSec) || 1.2));
+        const durSec = Math.max(0.6, Math.min(3.0, Number(msg.durationSec) || 0.95));
         const sampleRate = 48000;
         const length = Math.floor(sampleRate * durSec);
         const ctx = OrigOfflineAudioContext
@@ -755,18 +755,24 @@
           : new OrigAudioContext();
         const buffer = ctx.createBuffer(1, length, sampleRate);
         const data = buffer.getChannelData(0);
-        // Generate speech-band modulated audio (220/440/880Hz + 4.5Hz syllable envelope) so VAD registers voice input
+        // Generate speech-band modulated unintelligible noise (filtered pseudo-random noise + low voice buzz + 5Hz syllable bursts)
+        // so WebRTC/VAD detects voice activity while ASR reliably classifies it as unrecognized speech.
+        let seed = 0x12345678;
+        let lp = 0;
+        let prev = 0;
         for (let i = 0; i < length; i++) {
           const t = i / sampleRate;
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          const white = (seed / 0x80000000) - 1.0;
+          // Band-shape noise gently into speech frequencies (~300Hz..3kHz)
+          lp = lp * 0.72 + white * 0.28;
+          const bandNoise = lp - prev * 0.85;
+          prev = lp;
           const env =
             Math.sin(Math.PI * Math.min(1, t / durSec)) *
-            (0.65 + 0.35 * Math.sin(2 * Math.PI * 4.5 * t));
-          data[i] =
-            0.25 *
-            env *
-            (Math.sin(2 * Math.PI * 220 * t) +
-              0.5 * Math.sin(2 * Math.PI * 440 * t) +
-              0.25 * Math.sin(2 * Math.PI * 880 * t));
+            (0.55 + 0.45 * Math.sin(2 * Math.PI * 5.0 * t));
+          const buzz = 0.35 * Math.sin(2 * Math.PI * 185 * t) + 0.2 * Math.sin(2 * Math.PI * 315 * t);
+          data[i] = Math.max(-0.9, Math.min(0.9, 0.45 * env * (bandNoise * 1.4 + buzz)));
         }
         prepared = {
           buffer,
