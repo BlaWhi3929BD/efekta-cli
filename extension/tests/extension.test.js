@@ -4317,3 +4317,33 @@ test("executeAutoNext waits for delayed Next unlock after clicking presentation 
   assert.equal(res.success, true, `delayed audio-btn card failed to advance: ${res.error || res.message}`);
   assert.equal(advanced, true, "must poll until Next unlocks and click it");
 });
+
+test("executeEssay reads .word-count-msg minimum (e.g. Write 150+ words) and scales essay length accordingly", async () => {
+  const h = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  let submitted = false;
+  const wcWrap = new h.FakeElement("ef-writing-challenge-input");
+  const ta = new h.FakeElement("textarea", { className: "mat-mdc-input-element textarea" });
+  const nextBtn = new h.FakeElement("button", {
+    className: "multi-stage-main-next-task-button",
+    text: "Next",
+    disabled: true,
+    onclick() {
+      if (!this.disabled) submitted = true;
+    }
+  });
+  ta.addEventListener("input", () => {
+    const wc = String(ta.value || "").trim().split(/\s+/).filter(Boolean).length;
+    if (wc >= 150) nextBtn.disabled = false;
+  });
+  wcWrap.appendChild(ta);
+  const counter = new h.FakeElement("div", { className: "word-counter" });
+  counter.appendChild(new h.FakeElement("span", { className: "word-count-msg", text: "Write 150+ words" }));
+  wcWrap.appendChild(counter);
+  h.doc.body.appendChild(wcWrap);
+  h.doc.body.appendChild(nextBtn);
+
+  const res = await h.dispatchCommand({ action: "essay", target: "auto" });
+  assert.equal(res.success, true, `150+ word essay failed: ${res.error || res.message}`);
+  assert.ok(res.wordCount >= 165, `expected >=165 words for 150+ requirement, got ${res.wordCount}`);
+  assert.equal(submitted, true, "must click unlocked multi-stage-main-next-task-button");
+});

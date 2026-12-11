@@ -916,6 +916,36 @@
       }
 
       const combinedPrompt = stimulusPrompt + " " + bullets.join(" ");
+      let minWordsRequired = 0;
+      for (const doc of docs) {
+        const wcNode = doc.querySelector(".word-count-msg, .word-counter, ef-writing-challenge-input");
+        const wcTxt = wcNode ? cleanText(wcNode) : "";
+        const m =
+          wcTxt.match(/(?:write|minimum|at\s+least)\s+(?:at\s+least\s+)?(\d+)\s*(?:\+|words?)/i) ||
+          wcTxt.match(/(\d+)\s*\+\s*words?/i) ||
+          wcTxt.match(/(\d+)\s*(?:[-–]|to)\s*(\d+)\s*words?/i);
+        if (m) {
+          const parsed = Number(m[1]);
+          if (parsed > minWordsRequired && parsed <= 1000) minWordsRequired = parsed;
+        }
+      }
+      if (!minWordsRequired) {
+        const pm =
+          combinedPrompt.match(/(?:write|at\s+least)\s+(\d+)\s*(?:\+|words?)/i) ||
+          combinedPrompt.match(/(\d+)\s*\+\s*words?/i);
+        if (pm) {
+          const parsed = Number(pm[1]);
+          if (parsed > 0 && parsed <= 1000) minWordsRequired = parsed;
+        }
+      }
+      const targetMinWords = minWordsRequired > 0 ? minWordsRequired + 15 : 120;
+      const countWords = (s) => String(s || "").trim().split(/\s+/).filter(Boolean).length;
+      const extraParagraphs = [
+        "Moreover, examining how rapid technological and cultural shifts shape everyday habits highlights the importance of balancing convenience with thoughtful reflection. People today enjoy unprecedented access to diverse perspectives, real-time updates, and interactive resources that would have been unimaginable only a few decades ago.",
+        "At the same time, navigating such a wide variety of choices encourages individuals to evaluate sources critically and prioritize reliable, well-structured information. Developing consistent habits and clear personal criteria helps ensure that modern tools genuinely support productivity, curiosity, and meaningful engagement.",
+        "Looking ahead, continuing to adapt thoughtfully to emerging trends while preserving proven standards of clarity and quality will remain essential. By combining practical experience with an openness to new approaches, people can make the most of every opportunity available to them."
+      ];
+
       const isEmail = /email|boss|colleague|client|manager|write to|meeting/i.test(combinedPrompt);
       if (isEmail) {
         let greeting = "Dear Sir or Madam,";
@@ -950,29 +980,44 @@
           bodySentences.push("Finally, I would greatly appreciate your guidance on the primary responsibilities and priorities we should focus on over the next quarter.");
         }
 
-        essayText = [
+        const emailParas = [
           greeting,
           "",
           "I hope this message finds you well. I am writing to provide a comprehensive update and discuss several important matters regarding our ongoing initiatives.",
           "",
           bodySentences.join(" "),
-          "Taking these proactive steps will allow our team sufficient time to integrate all essential insights into the overall plan and achieve full alignment across all departments.",
+          "Taking these proactive steps will allow our team sufficient time to integrate all essential insights into the overall plan and achieve full alignment across all departments."
+        ];
+        let extraIdx = 0;
+        while (countWords(emailParas.join(" ")) + 26 < targetMinWords && extraIdx < 12) {
+          emailParas.push("", extraParagraphs[extraIdx % extraParagraphs.length]);
+          extraIdx++;
+        }
+        emailParas.push(
           "",
           "Thank you very much for your time, consideration, and continued support. I look forward to hearing your perspective and receiving your feedback soon.",
           "",
           "Best regards,",
           "Alex"
-        ].join("\n");
+        );
+        essayText = emailParas.join("\n");
       } else {
-        essayText = [
+        const essayParas = [
           "In modern society and contemporary professional environments, effective communication, continuous adaptation, and strategic collaboration play an essential role in achieving long-term success.",
           "",
           "To begin with, addressing complex challenges requires careful preparation, clear analytical thinking, and coordinated cooperation across all involved parties. When individuals take sufficient time to thoroughly investigate relevant options and examine key details, they can consistently make well-informed decisions that benefit the entire organization.",
           "",
-          "Furthermore, fostering an open and supportive environment encourages mutual understanding and significantly minimizes potential misunderstandings. Proactive dialogue enables teams to resolve conflicts constructively and maintain high standards of performance and productivity.",
-          "",
-          "In conclusion, adopting a structured, reflective, and collaborative mindset allows individuals to overcome unforeseen obstacles, enhance personal development, and deliver lasting, positive results in any demanding setting."
-        ].join("\n");
+          "Furthermore, fostering an open and supportive environment encourages mutual understanding and significantly minimizes potential misunderstandings. Proactive dialogue enables teams to resolve conflicts constructively and maintain high standards of performance and productivity."
+        ];
+        const conclusion =
+          "In conclusion, adopting a structured, reflective, and collaborative mindset allows individuals to overcome unforeseen obstacles, enhance personal development, and deliver lasting, positive results in any demanding setting.";
+        let extraIdx = 0;
+        while (countWords(essayParas.join(" ") + " " + conclusion) < targetMinWords && extraIdx < 12) {
+          essayParas.push("", extraParagraphs[extraIdx % extraParagraphs.length]);
+          extraIdx++;
+        }
+        essayParas.push("", conclusion);
+        essayText = essayParas.join("\n");
       }
     }
 
@@ -989,7 +1034,7 @@
       }
     } else {
       for (const doc of docs) {
-        const btn = doc.querySelector("button.next-task-button, button.check-task-button");
+        const btn = doc.querySelector("button.next-task-button, button.multi-stage-main-next-task-button, button.check-task-button");
         if (btn && isVisible(btn) && !btn.disabled) {
           await simulateClick(btn);
           submitted = true;

@@ -292,7 +292,7 @@
 
       if (t === "writing_essay") {
         const r = await executeEssay("auto");
-        steps.push(`essay: ${r.message}`);
+        steps.push(`essay: ${r.message || r.error || "failed"}`);
         if (r.success) {
           const n = await executeAutoNext(9);
           (n.autoReadNotes || []).forEach((x) => notes.push(x));
