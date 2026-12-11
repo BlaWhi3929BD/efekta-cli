@@ -3821,3 +3821,69 @@ test("condensed activity navigator (Previous activity | 3 / 6 | Next activity) i
   assert.equal(res.success, true);
   assert.equal(prevClicked, false, "step planner must NEVER click Previous activity on condensed header");
 });
+
+test("background.js does not fall through to empty top frame after live study player returns an app-level failure", async () => {
+  const calls = [];
+  const h = loadBackgroundHarness({
+    tabs: [{ id: 12, active: true, url: "https://learn.better.efekta.com/gap/ui/self-study/lesson-view" }],
+    getFrames: () => [
+      { frameId: 0, url: "https://learn.better.efekta.com/gap/ui/self-study/lesson-view" },
+      { frameId: 9, url: "https://lesson-player.study.better.efekta.com/?product=gap-b2s" }
+    ],
+    onSendMessage: (tabId, req, options) => {
+      calls.push({ frameId: options.frameId, action: req.action });
+      if (options.frameId === 9) {
+        if (req.action === "batch" || req.action === "autopilot") {
+          return {
+            success: false,
+            stoppedAt: "speaking_avatar",
+            needsAgent: true,
+            steps: ["solved multiple choice", "dialogue: stopped"],
+            error: "Dialogue stopped on speaking_avatar",
+            data: { elementsCount: 11, exerciseType: "speaking_avatar" }
+          };
+        }
+        return {
+          success: false,
+          error: "Element opt-99 not found"
+        };
+      }
+      if (options.frameId === 0) {
+        return {
+          success: true,
+          stoppedAt: "unknown",
+          steps: [],
+          message: "Autopilot made no progress - look at agentHint.",
+          data: { elementsCount: 0, exerciseType: "unknown" }
+        };
+      }
+      return { success: false, error: "unexpected frame" };
+    }
+  });
+
+  const ws = h.FakeWebSocket.lastInstance;
+  await ws.onmessage({
+    data: JSON.stringify({
+      id: "req-batch-fail",
+      action: "batch",
+      commands: [{ action: "autopilot", target: "" }]
+    })
+  });
+  assert.equal(ws.sent.length, 1);
+  assert.equal(ws.sent[0].success, false, "must preserve real failure from live player iframe");
+  assert.equal(ws.sent[0].stoppedAt, "speaking_avatar");
+  assert.deepEqual(ws.sent[0].steps, ["solved multiple choice", "dialogue: stopped"]);
+  assert.deepEqual(
+    calls.filter((c) => c.action === "batch"),
+    [{ frameId: 9, action: "batch" }],
+    "must NOT re-execute batch/autopilot on empty top frame 0 after player frame returned an app response"
+  );
+
+  // Also verify that for non-exclusive actions (e.g. click), an empty frame 0 never shadows a real app failure from child frame
+  await ws.onmessage({
+    data: JSON.stringify({ id: "req-click-fail", action: "click", target: "opt-99" })
+  });
+  assert.equal(ws.sent.length, 2);
+  assert.equal(ws.sent[1].success, false);
+  assert.equal(ws.sent[1].error, "Element opt-99 not found");
+});

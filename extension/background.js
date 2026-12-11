@@ -615,9 +615,34 @@ async function sendMessageToTopFrame(tabId, req, tabUrl = "") {
   return { success: false, error: "Failed to communicate with Efekta top frame" };
 }
 
+const PLAYER_EXCLUSIVE_ACTIONS = new Set([
+  "autopilot",
+  "auto",
+  "dialogue",
+  "avatar",
+  "batch",
+  "next",
+  "ff",
+  "skip",
+  "skip_speaking",
+  "essay",
+  "write",
+  "speak",
+  "sequence",
+  "solve_mc",
+  "solve_gaps",
+  "solve_sort",
+  "solve_pair",
+  "solve_order",
+  "solve_sentence",
+  "solve_auto"
+]);
+
 // Send command to content script with automatic iframe discovery, active-frame routing, and auto-reinject
 async function sendMessageToTabWithRetry(tabId, req, tabUrl = "") {
   const payload = attachTabContext(req, tabUrl);
+  const reqAction = String((req && req.action) || "").toLowerCase();
+  const isPlayerExclusive = PLAYER_EXCLUSIVE_ACTIONS.has(reqAction);
   for (let pass = 0; pass < 2; pass++) {
     const candidateFrames = await getCandidateFrames(tabId);
     let lastAppFailure = null;
@@ -678,14 +703,28 @@ async function sendMessageToTabWithRetry(tabId, req, tabUrl = "") {
           if (map) map.delete(fId);
           if (tabActiveFrames.get(tabId) === fId) tabActiveFrames.delete(tabId);
         } else {
-          // Real error from a live content script (e.g. element not found in this frame)
+          // Real error from a live content script (e.g. element not found or dialogue/solver failure in this frame)
           if (!lastAppFailure) lastAppFailure = res;
+          const hasMultiStepProgress =
+            (Array.isArray(res.steps) && res.steps.length > 0) ||
+            (Array.isArray(res.results) && res.results.length > 0) ||
+            !!res.stoppedAt;
+          // Never re-run a player-exclusive or multi-step command on the empty top-level shell (frame 0)
+          // after a live child lesson-player frame already executed it and returned an application result.
+          if (fId !== 0 && (isPlayerExclusive || hasMultiStepProgress)) {
+            tabActiveFrames.set(tabId, fId);
+            return res;
+          }
         }
       }
     }
 
     if (retryAfterInject && pass === 0) {
       continue;
+    }
+
+    if (lastAppFailure) {
+      return lastAppFailure;
     }
 
     if (bestEmptyStatus) {
@@ -696,10 +735,6 @@ async function sendMessageToTabWithRetry(tabId, req, tabUrl = "") {
         }
       }
       return bestEmptyStatus;
-    }
-
-    if (lastAppFailure) {
-      return lastAppFailure;
     }
 
     // All frames failed with transport error: inject scripts and retry after brief settle delay
