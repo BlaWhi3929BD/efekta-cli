@@ -62,9 +62,12 @@ Look at `data.agentHint.exerciseType` from your last response and immediately ru
 ### `auto` / `autopilot` — Full Autonomous Progression & Step Planner
 ```bash
 efekta auto --json -c
-efekta auto 60 speak --json -c     # Custom step budget & speak drills instead of skipping
+efekta auto 60 speak --json -c              # Custom step budget & speak drills instead of skipping
+efekta auto --humanize --json -c            # Human-like pacing (normal, auto-continues chunks to lesson end)
+efekta auto --humanize=slow --json -c       # Profiles: fast | normal | slow (works in batch & MCP too)
 ```
 - Autonomously solves regular-lesson exercises: `multiple_choice`, `selection_gaps`, `categorize_columns` (skips distractors without locking), `matching_pairs` (waits cleanly through `.disabled` cooldowns), `order_dialogue`, `order_sentence` (`ef-sequencing-tap-option-task` prefix locking), `fill_in_the_blanks` (2-col and 4-col word-family tables), `writing_essay`, and `speaking_avatar`.
+- **`--humanize[=fast|normal|slow]` mode:** adds word-count-aware reading dwell, smooth multi-step reading scroll, Gaussian click offsets & variable hold durations, curved Bezier drags, char-by-char typing with natural rhythm/occasional typos, randomized candidate order, and `1.0x–1.5x` video playback (keeping `> 50%` step-planner and 3x noise avatar unlock). In CLI, automatically chains ~3-minute chunks until `lesson_completed` / `progress_test_choice` / `human_verification_required` (interruptible via `Ctrl+C`).
 - **Smart `> 50%` Step Activity Planner:** parses `act-1..act-N` progress pills. Once `>= floor(total / 2) + 1` activities reach `100%` on a multi-activity regular step, jumps directly to `Step summary` before running slower solvers; if `"Step not passed"` appears or `0%` activities are needed for the threshold, jumps back or speaks the drill automatically.
 - Unlocks `video_stage` immediately via Angular's overlay Play button, scrolls scrollable panels + iframe viewports (`IntersectionObserver` reading cards), and advances past unlocked `"Step passed!"` summaries even at the end of a time budget.
 - Returns `steps`, `stoppedAt`, and `needsAgent` directly in JSON. Stops cleanly on Progress Tests and `human_verification_required`.

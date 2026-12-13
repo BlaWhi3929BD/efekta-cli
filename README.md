@@ -92,6 +92,7 @@ Everything connects automatically through the local background daemon on `127.0.
 | Goal | Command |
 | :--- | :--- |
 | **Full autopilot** (regular-lesson solvers, `> 50%` Step Planner, avatar dialogues, essays) | `efekta auto` |
+| **Humanized autopilot** (`fast` / `normal` / `slow` pacing, auto-continues until lesson end) | `efekta auto --humanize` / `--humanize=slow` |
 | **Launch a specific lesson & run autopilot across frames** | `efekta batch "lesson U2L3; auto"` |
 | **Find and start the next incomplete lesson** | `efekta lesson next` |
 | **List all units, lessons, and completion status** | `efekta lesson list` |
@@ -104,7 +105,7 @@ Everything connects automatically through the local background daemon on `127.0.
 | **Check daemon & browser connection status** | `efekta daemon status` |
 | **Capture a lossless PNG screenshot of the lesson tab** | `efekta screen -o screenshot.png` |
 
-> **CLI Flags:** Pass `--json -c` (`--compact`) for machine-readable compact JSON (80% fewer tokens for AI agents). Pass `--` to stop flag parsing when typing literal flag-like text (e.g., `efekta type input-1 -- -c`).
+> **CLI Flags:** Pass `--json -c` (`--compact`) for machine-readable compact JSON (80% fewer tokens for AI agents). Pass `--humanize[=fast|normal|slow]` with `auto` for realistic reading/typing/click/video pacing (automatically chains chunks until lesson completion). Pass `--` to stop flag parsing when typing literal flag-like text (e.g., `efekta type input-1 -- -c`).
 
 ---
 
