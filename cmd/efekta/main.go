@@ -11,9 +11,11 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"efekta-cli/pkg/daemon"
@@ -265,12 +267,16 @@ func ensureDaemon() error {
 }
 
 func sendCommandHTTP(apiURL string, cmd protocol.Command) (*protocol.Response, error) {
+	return sendCommandHTTPContext(context.Background(), apiURL, cmd)
+}
+
+func sendCommandHTTPContext(parentCtx context.Context, apiURL string, cmd protocol.Command) (*protocol.Response, error) {
 	bodyBytes, err := json.Marshal(cmd)
 	if err != nil {
 		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), daemon.CommandTimeout(cmd)+15*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, daemon.CommandTimeout(cmd)+15*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
@@ -304,10 +310,142 @@ func sendCommandHTTP(apiURL string, cmd protocol.Command) (*protocol.Response, e
 }
 
 func execCommand(cmd protocol.Command) (*protocol.Response, error) {
+	return execCommandContext(context.Background(), cmd)
+}
+
+func execCommandContext(ctx context.Context, cmd protocol.Command) (*protocol.Response, error) {
 	if err := ensureDaemon(); err != nil {
 		return nil, err
 	}
-	return sendCommandHTTP(ApiURL, cmd)
+	return sendCommandHTTPContext(ctx, ApiURL, cmd)
+}
+
+func mergeAutoReadNotes(dst *protocol.Response, incoming *protocol.Response) {
+	if dst == nil || incoming == nil || incoming.Data == nil {
+		return
+	}
+	inMap, ok := incoming.Data.(map[string]interface{})
+	if !ok {
+		return
+	}
+	inNotes, ok := inMap["autoReadNotes"].([]interface{})
+	if !ok || len(inNotes) == 0 {
+		return
+	}
+	dstMap, ok := dst.Data.(map[string]interface{})
+	if !ok {
+		return
+	}
+	existing, _ := dstMap["autoReadNotes"].([]interface{})
+	seen := make(map[string]bool, len(existing))
+	merged := make([]interface{}, 0, len(existing)+len(inNotes))
+	for _, n := range existing {
+		if s, ok := n.(string); ok && s != "" && !seen[s] {
+			seen[s] = true
+			merged = append(merged, s)
+		}
+	}
+	for _, n := range inNotes {
+		if s, ok := n.(string); ok && s != "" && !seen[s] {
+			seen[s] = true
+			merged = append(merged, s)
+		}
+	}
+	if len(merged) > 0 {
+		dstMap["autoReadNotes"] = merged
+	}
+}
+
+// runAutopilotLoop executes an autopilot (or humanized batch ending in autopilot) command.
+// When humanizeLevel != "", it automatically chains ~3-minute chunks until the lesson completes,
+// hits a stop condition (Progress Test, CAPTCHA, needsAgent=true), fails, or is canceled via Ctrl+C.
+func runAutopilotLoop(
+	ctx context.Context,
+	initialCmd protocol.Command,
+	continueTarget string,
+	humanizeLevel string,
+	jsonOut bool,
+	execFn func(context.Context, protocol.Command) (*protocol.Response, error),
+) (*protocol.Response, error) {
+	if humanizeLevel == "" {
+		return execFn(ctx, initialCmd)
+	}
+
+	const maxChunks = 25
+	var allSteps []string
+	var lastResp *protocol.Response
+
+	for chunk := 1; chunk <= maxChunks; chunk++ {
+		if ctx.Err() != nil {
+			if lastResp != nil {
+				lastResp.Steps = allSteps
+				lastResp.Humanize = humanizeLevel
+				lastResp.Message = fmt.Sprintf("Humanized autopilot (%s) interrupted after %d step(s)", humanizeLevel, len(allSteps))
+				return lastResp, nil
+			}
+			return nil, ctx.Err()
+		}
+
+		cmd := initialCmd
+		if chunk > 1 {
+			cmd = protocol.Command{Action: "autopilot", Target: continueTarget}
+		}
+
+		resp, err := execFn(ctx, cmd)
+		if err != nil {
+			if ctx.Err() != nil && lastResp != nil {
+				lastResp.Steps = allSteps
+				lastResp.Humanize = humanizeLevel
+				lastResp.Message = fmt.Sprintf("Humanized autopilot (%s) interrupted after %d step(s)", humanizeLevel, len(allSteps))
+				return lastResp, nil
+			}
+			return nil, err
+		}
+
+		if len(resp.Steps) > 0 {
+			allSteps = append(allSteps, resp.Steps...)
+		}
+		if lastResp != nil {
+			// Preserve prior autoReadNotes alongside latest chunk's Data
+			prior := lastResp
+			lastResp = resp
+			mergeAutoReadNotes(lastResp, prior)
+		} else {
+			lastResp = resp
+		}
+		lastResp.Steps = allSteps
+		lastResp.Humanize = humanizeLevel
+
+		if !jsonOut && len(resp.Steps) > 0 {
+			fmt.Printf("[humanize:%s chunk %d] +%d step(s) (total %d): %s\n",
+				humanizeLevel, chunk, len(resp.Steps), len(allSteps), resp.Steps[len(resp.Steps)-1])
+		}
+
+		if !resp.Success {
+			return lastResp, nil
+		}
+		if resp.StoppedAt != "" {
+			return lastResp, nil
+		}
+		if resp.NeedsAgent != nil && *resp.NeedsAgent {
+			return lastResp, nil
+		}
+		// Only continue looping if extension explicitly indicated chunk budget reached (needsAgent == false)
+		if resp.NeedsAgent == nil {
+			return lastResp, nil
+		}
+		// Guard against infinite spin if a chunk executed zero steps without setting stoppedAt/needsAgent
+		if chunk > 1 && len(resp.Steps) == 0 {
+			return lastResp, nil
+		}
+	}
+
+	if lastResp != nil {
+		lastResp.Steps = allSteps
+		lastResp.Humanize = humanizeLevel
+		lastResp.Message = fmt.Sprintf("Humanized autopilot (%s) reached max chunk limit (%d chunks, %d steps)", humanizeLevel, maxChunks, len(allSteps))
+	}
+	return lastResp, nil
 }
 
 // ParseBatchString parses a semicolon-separated chain of commands into BatchSubCommands.
@@ -323,7 +461,9 @@ USAGE:
 
 TURBO MACRO COMMANDS (1-Command-Per-Screen):
   next / ff                    Auto-advance & fast-forward through passive/reading/video/summary/eval screens
-  auto / autopilot [N] [speak] Autonomous progression (solves all regular exercises, >50% step skip, dialogues, essays)
+  auto / autopilot [N] [speak] [--humanize[=fast|normal|slow]]
+                               Autonomous progression (solves all regular exercises, >50% step skip, dialogues, essays).
+                               With --humanize, adds realistic pacing/typing/media playback and auto-continues chunks until lesson end.
   skip                         Skip all remaining phrases in a pronunciation drill in 1 shot & advance
   pick <id1,id2,...>           Click 1 or more options/tokens with auto-unlock wait (e.g. pick opt-1,opt-3)
   pair "<slot:item, ...>"      Match all left:right pairs in 1 roundtrip (e.g. pair "slot-1:item-3, slot-2:item-1")
@@ -359,6 +499,7 @@ FLAGS:
   --json                       Output machine-readable JSON (recommended for AI agents)
   -c, --compact                Strip raw elements list from JSON (keeps agentHint & context, saves 80% tokens)
   -o, --output <path>          File output path (for screen)
+  --humanize[=fast|normal|slow] Human-like pacing for 'auto' (default: normal; auto-continues chunks until lesson end)
   --                           Stop flag parsing (treat following arguments literally)
 
 TURBO EXAMPLES:
@@ -421,7 +562,13 @@ func printAgentGuide() {
 }
 
 func isKnownFlag(arg string) bool {
-	return arg == "--json" || arg == "--compact" || arg == "-c" || arg == "-o" || arg == "--output"
+	return arg == "--json" ||
+		arg == "--compact" ||
+		arg == "-c" ||
+		arg == "-o" ||
+		arg == "--output" ||
+		arg == "--humanize" ||
+		strings.HasPrefix(arg, "--humanize=")
 }
 
 func parseGlobalFlags(args []string) (jsonOutput bool, compactOutput bool) {
@@ -621,11 +768,21 @@ func main() {
 		handleSimpleResponse(resp, err, jsonOutput)
 
 	case "auto", "autopilot":
-		target := ""
-		if len(posArgs) >= 2 {
-			target = joinCLIArgs(posArgs[1:])
+		target, humanizeLevel, normErr := protocol.NormalizeAutopilotHumanize(posArgs[1:])
+		if normErr != nil {
+			outputError(normErr, jsonOutput)
+			os.Exit(1)
 		}
-		resp, err := execCommand(protocol.Command{Action: "autopilot", Target: target})
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		resp, err := runAutopilotLoop(
+			ctx,
+			protocol.Command{Action: "autopilot", Target: target},
+			target,
+			humanizeLevel,
+			jsonOutput,
+			execCommandContext,
+		)
 		applyCompactFilter(resp, compactOutput)
 		handleSimpleResponse(resp, err, jsonOutput)
 
@@ -803,7 +960,32 @@ func main() {
 			outputError(fmt.Errorf("no valid commands parsed from batch string"), jsonOutput)
 			os.Exit(1)
 		}
-		resp, err := execCommand(protocol.Command{Action: "batch", Commands: subCmds})
+		var trailingHumanizeLevel string
+		var trailingAutoTarget string
+		for i := range subCmds {
+			if strings.EqualFold(subCmds[i].Action, "autopilot") || strings.EqualFold(subCmds[i].Action, "auto") {
+				normTarget, lvl, normErr := protocol.NormalizeAutopilotHumanize(strings.Fields(subCmds[i].Target))
+				if normErr != nil {
+					outputError(normErr, jsonOutput)
+					os.Exit(1)
+				}
+				subCmds[i].Target = normTarget
+				if i == len(subCmds)-1 && lvl != "" {
+					trailingHumanizeLevel = lvl
+					trailingAutoTarget = normTarget
+				}
+			}
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		resp, err := runAutopilotLoop(
+			ctx,
+			protocol.Command{Action: "batch", Commands: subCmds},
+			trailingAutoTarget,
+			trailingHumanizeLevel,
+			jsonOutput,
+			execCommandContext,
+		)
 		applyCompactFilter(resp, compactOutput)
 		handleSimpleResponse(resp, err, jsonOutput)
 

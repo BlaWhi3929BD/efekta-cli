@@ -155,3 +155,44 @@ func TestParseBatchPreservesUnknownActionsQuotedSpacesAndRejectsNaNWait(t *testi
 		t.Errorf("expected drag endpoints unwrapped, got %+v", subs[4])
 	}
 }
+
+func TestNormalizeAutopilotHumanize(t *testing.T) {
+	tests := []struct {
+		name      string
+		tokens    []string
+		wantTgt   string
+		wantLevel string
+		wantErr   bool
+	}{
+		{name: "plain turbo", tokens: []string{"40", "speak"}, wantTgt: "40 speak", wantLevel: ""},
+		{name: "bare flag defaults normal", tokens: []string{"--humanize"}, wantTgt: "humanize:normal", wantLevel: "normal"},
+		{name: "bare flag before number", tokens: []string{"--humanize", "40", "speak"}, wantTgt: "40 speak humanize:normal", wantLevel: "normal"},
+		{name: "equals fast", tokens: []string{"--humanize=fast"}, wantTgt: "humanize:fast", wantLevel: "fast"},
+		{name: "equals slow with speak", tokens: []string{"40", "speak", "--humanize=SLOW"}, wantTgt: "40 speak humanize:slow", wantLevel: "slow"},
+		{name: "separate arg slow", tokens: []string{"--humanize", "slow"}, wantTgt: "humanize:slow", wantLevel: "slow"},
+		{name: "colon form", tokens: []string{"humanize:fast"}, wantTgt: "humanize:fast", wantLevel: "fast"},
+		{name: "invalid explicit level", tokens: []string{"--humanize=turbo"}, wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotTgt, gotLvl, err := NormalizeAutopilotHumanize(tc.tokens)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %v, got (%q, %q, nil)", tc.tokens, gotTgt, gotLvl)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %v: %v", tc.tokens, err)
+			}
+			if gotTgt != tc.wantTgt || gotLvl != tc.wantLevel {
+				t.Fatalf("NormalizeAutopilotHumanize(%v) = (%q, %q), want (%q, %q)", tc.tokens, gotTgt, gotLvl, tc.wantTgt, tc.wantLevel)
+			}
+		})
+	}
+
+	if !HasHumanizeToken("40 humanize:slow") || HasHumanizeToken("40 speak") {
+		t.Fatal("HasHumanizeToken returned unexpected result")
+	}
+}

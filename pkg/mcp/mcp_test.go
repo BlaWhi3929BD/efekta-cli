@@ -175,3 +175,44 @@ func TestMCPScreenshotRejectsNonPNGOutputPath(t *testing.T) {
 		t.Fatalf("expected isError=true for non-.png screenshot path, got %s", out.String())
 	}
 }
+
+func TestMCPAutopilotHumanizeArgument(t *testing.T) {
+	var seen []protocol.Command
+	mockExec := func(cmd protocol.Command) (*protocol.Response, error) {
+		seen = append(seen, cmd)
+		return &protocol.Response{Success: true, Humanize: "slow"}, nil
+	}
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"efekta_autopilot","arguments":{"maxSteps":30,"humanize":"slow"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"efekta_autopilot","arguments":{"humanize":true}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"efekta_autopilot","arguments":{"humanize":"turbo"}}}`,
+	}, "\n") + "\n"
+
+	var out bytes.Buffer
+	if err := ServeStream(strings.NewReader(input), &out, mockExec); err != nil {
+		t.Fatalf("ServeStream error: %v", err)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("expected 2 valid calls forwarded to daemon, got %d (%+v)", len(seen), seen)
+	}
+	if seen[0].Action != "autopilot" || seen[0].Target != "30 humanize:slow" {
+		t.Fatalf("unexpected call 0: %+v", seen[0])
+	}
+	if seen[1].Action != "autopilot" || seen[1].Target != "humanize:normal" {
+		t.Fatalf("unexpected call 1: %+v", seen[1])
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 JSON-RPC responses, got %d", len(lines))
+	}
+	var resp3 map[string]interface{}
+	if err := json.Unmarshal([]byte(lines[2]), &resp3); err != nil {
+		t.Fatalf("unmarshal resp3: %v", err)
+	}
+	res3 := resp3["result"].(map[string]interface{})
+	if res3["isError"] != true {
+		t.Fatalf("expected isError=true for invalid humanize level 'turbo', got %s", lines[2])
+	}
+}

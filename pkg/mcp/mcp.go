@@ -181,13 +181,18 @@ func getToolDefinitions() []map[string]interface{} {
 		},
 		{
 			"name":        "efekta_autopilot",
-			"description": "BEST FIRST CHOICE inside a lesson. Autonomously handles lesson overview, reading cards, videos, summaries, self-evaluation, regular multiple choice, selection gaps, categorize columns, matching pairs, order_dialogue, order_sentence, table word-family blanks, essays, avatar dialogues, early >50% step-summary skipping, and optional pronunciation drills (skipped unless speak=true). Automatically stops with needsAgent=true on Progress Tests (progress_test_choice). After answering, call it again (or end a batch with '; auto').",
+			"description": "BEST FIRST CHOICE inside a lesson. Autonomously handles lesson overview, reading cards, videos, summaries, self-evaluation, regular multiple choice, selection gaps, categorize columns, matching pairs, order_dialogue, order_sentence, table word-family blanks, essays, avatar dialogues, early >50% step-summary skipping, and optional pronunciation drills (skipped unless speak=true). Automatically stops with needsAgent=true on Progress Tests (progress_test_choice). Optional humanize ('fast'|'normal'|'slow') enables realistic reading/typing/click/video pacing (runs one ~3-minute chunk per call; re-call while needsAgent=false).",
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
 					"maxSteps": map[string]interface{}{"type": "integer", "description": "Step budget (default 40)"},
 					"speak":    map[string]interface{}{"type": "boolean", "description": "Really speak pronunciation drills instead of skipping optional ones"},
-					"compact":  map[string]interface{}{"type": "boolean", "description": "Strip coordinate dump (default: true)"},
+					"humanize": map[string]interface{}{
+						"type":        "string",
+						"enum":        []string{"fast", "normal", "slow"},
+						"description": "Optional human-like pacing level ('fast', 'normal', or 'slow') with natural reading dwell, smooth scrolling, char-by-char typing, Gaussian clicks, Bezier drags, and 1.0x-1.5x media playback.",
+					},
+					"compact": map[string]interface{}{"type": "boolean", "description": "Strip coordinate dump (default: true)"},
 				},
 			},
 		},
@@ -463,14 +468,32 @@ func executeTool(params toolCallParams, execFn CommandExecutor) (string, bool) {
 	case "efekta_next":
 		cmd = protocol.Command{Action: "next"}
 	case "efekta_autopilot":
-		t := ""
+		var tokens []string
 		if n, ok := params.Arguments["maxSteps"].(float64); ok && n > 0 {
-			t = strconv.Itoa(int(n))
+			tokens = append(tokens, strconv.Itoa(int(n)))
 		}
 		if b, ok := params.Arguments["speak"].(bool); ok && b {
-			t = strings.TrimSpace(t + " speak")
+			tokens = append(tokens, "speak")
 		}
-		cmd = protocol.Command{Action: "autopilot", Target: t}
+		if rawH, exists := params.Arguments["humanize"]; exists && rawH != nil {
+			switch hv := rawH.(type) {
+			case bool:
+				if hv {
+					tokens = append(tokens, "humanize:normal")
+				}
+			case string:
+				if strings.TrimSpace(hv) != "" {
+					lvl, ok := protocol.ParseHumanizeLevel(hv)
+					if !ok {
+						return fmt.Sprintf("Error: invalid humanize level %q (valid: fast, normal, slow)", hv), true
+					}
+					tokens = append(tokens, "humanize:"+lvl)
+				}
+			default:
+				return "Error: invalid humanize argument (expected 'fast', 'normal', 'slow', or boolean)", true
+			}
+		}
+		cmd = protocol.Command{Action: "autopilot", Target: strings.Join(tokens, " ")}
 	case "efekta_dialogue":
 		cmd = protocol.Command{Action: "dialogue", Target: strArg("picks")}
 	case "efekta_click":

@@ -719,3 +719,22 @@ func TestHandleTTSCORSPreflightAndWebSocketRPC(t *testing.T) {
 		t.Fatalf("expected SSRF block over WS, got: %+v", wsResp)
 	}
 }
+
+func TestCommandTimeoutHumanizedAutopilot(t *testing.T) {
+	if got := CommandTimeout(protocol.Command{Action: "autopilot", Target: "40"}); got != 300*time.Second {
+		t.Fatalf("expected 300s for regular autopilot, got %v", got)
+	}
+	if got := CommandTimeout(protocol.Command{Action: "autopilot", Target: "humanize:slow"}); got != 360*time.Second {
+		t.Fatalf("expected 360s for humanized autopilot, got %v", got)
+	}
+	batchCmd := protocol.Command{
+		Action: "batch",
+		Commands: []protocol.BatchSubCommand{
+			{Action: "lesson", Target: "next"},
+			{Action: "autopilot", Target: "--humanize=normal"},
+		},
+	}
+	if got := CommandTimeout(batchCmd); got != 360*time.Second {
+		t.Fatalf("expected 360s for humanized batch autopilot, got %v", got)
+	}
+}

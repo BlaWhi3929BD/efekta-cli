@@ -608,7 +608,11 @@ func CommandTimeout(cmd protocol.Command) time.Duration {
 	if strings.EqualFold(cmd.Action, "batch") {
 		timeout := 60 * time.Second
 		for _, sub := range cmd.Commands {
-			if subTimeout := actionBaseTimeout(sub.Action); subTimeout > timeout {
+			subTimeout := actionBaseTimeout(sub.Action)
+			if (strings.EqualFold(sub.Action, "autopilot") || strings.EqualFold(sub.Action, "auto")) && protocol.HasHumanizeToken(sub.Target) {
+				subTimeout = 360 * time.Second
+			}
+			if subTimeout > timeout {
 				timeout = subTimeout
 			}
 			if strings.EqualFold(sub.Action, "wait") || strings.EqualFold(sub.Action, "sleep") {
@@ -620,6 +624,9 @@ func CommandTimeout(cmd protocol.Command) time.Duration {
 		return timeout
 	}
 	timeout := actionBaseTimeout(cmd.Action)
+	if (strings.EqualFold(cmd.Action, "autopilot") || strings.EqualFold(cmd.Action, "auto")) && protocol.HasHumanizeToken(cmd.Target) {
+		timeout = 360 * time.Second
+	}
 	if strings.EqualFold(cmd.Action, "wait") || strings.EqualFold(cmd.Action, "sleep") {
 		if wt := waitDurationTimeout(cmd.DelayMs, cmd.Target); wt > timeout {
 			timeout = wt

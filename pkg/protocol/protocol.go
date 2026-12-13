@@ -1,5 +1,10 @@
 package protocol
 
+import (
+	"fmt"
+	"strings"
+)
+
 // Element represents an interactive element found on the Efekta page
 type Element struct {
 	ID        string `json:"id"`
@@ -90,6 +95,7 @@ type Response struct {
 	Message    string      `json:"message,omitempty"`
 	StoppedAt  string      `json:"stoppedAt,omitempty"`
 	NeedsAgent *bool       `json:"needsAgent,omitempty"`
+	Humanize   string      `json:"humanize,omitempty"`
 	Steps      []string    `json:"steps,omitempty"`
 	Data       interface{} `json:"data,omitempty"`
 	Results    interface{} `json:"results,omitempty"`
@@ -126,4 +132,61 @@ func CompactResponse(resp *Response) {
 	if resp.Results != nil {
 		stripElementsValue(resp.Results)
 	}
+}
+
+// ParseHumanizeLevel validates a humanize profile name ("fast", "normal", "slow").
+func ParseHumanizeLevel(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "fast", "normal", "slow":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeAutopilotHumanize parses humanize tokens (--humanize, --humanize=LEVEL, humanize:LEVEL,
+// or "--humanize LEVEL") out of an autopilot argument list, validates explicit levels, and returns
+// a normalized target string ("<other tokens> humanize:<level>") along with the resolved level.
+func NormalizeAutopilotHumanize(tokens []string) (target string, level string, err error) {
+	var rest []string
+	for i := 0; i < len(tokens); i++ {
+		tok := strings.TrimSpace(tokens[i])
+		if tok == "" {
+			continue
+		}
+		lower := strings.ToLower(tok)
+		for _, prefix := range []string{"--humanize=", "humanize=", "--humanize:", "humanize:"} {
+			if strings.HasPrefix(lower, prefix) {
+				rawVal := tok[len(prefix):]
+				parsed, ok := ParseHumanizeLevel(rawVal)
+				if !ok {
+					return "", "", fmt.Errorf("invalid --humanize level %q (valid: fast, normal, slow)", rawVal)
+				}
+				level = parsed
+				goto nextTok
+			}
+		}
+		if lower == "--humanize" || lower == "humanize" {
+			level = "normal"
+			if i+1 < len(tokens) {
+				if parsed, ok := ParseHumanizeLevel(tokens[i+1]); ok {
+					level = parsed
+					i++
+				}
+			}
+			continue
+		}
+		rest = append(rest, tok)
+	nextTok:
+	}
+	if level != "" {
+		rest = append(rest, "humanize:"+level)
+	}
+	return strings.Join(rest, " "), level, nil
+}
+
+// HasHumanizeToken reports whether an autopilot target string enables --humanize pacing.
+func HasHumanizeToken(target string) bool {
+	_, level, err := NormalizeAutopilotHumanize(strings.Fields(target))
+	return err == nil && level != ""
 }

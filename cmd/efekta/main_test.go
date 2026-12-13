@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -393,5 +394,114 @@ func TestFindConfirmedEfektaDaemonPIDsExcludesSelf(t *testing.T) {
 		if pid == self {
 			t.Fatalf("findConfirmedEfektaDaemonPIDs returned current test PID %d", self)
 		}
+	}
+}
+
+func TestRunAutopilotLoopHumanizeChunksAndStopsCleanly(t *testing.T) {
+	fFalse := false
+	fTrue := true
+
+	// 1. Multi-chunk run continues automatically until lesson_completed and merges steps + autoReadNotes
+	var calls []protocol.Command
+	mockExec := func(ctx context.Context, cmd protocol.Command) (*protocol.Response, error) {
+		calls = append(calls, cmd)
+		switch len(calls) {
+		case 1:
+			return &protocol.Response{
+				Success:    true,
+				NeedsAgent: &fFalse,
+				Humanize:   "slow",
+				Steps:      []string{"step-1", "step-2"},
+				Data:       map[string]interface{}{"autoReadNotes": []interface{}{"note-a"}},
+			}, nil
+		case 2:
+			return &protocol.Response{
+				Success:    true,
+				NeedsAgent: &fFalse,
+				Humanize:   "slow",
+				Steps:      []string{"step-3"},
+				Data:       map[string]interface{}{"autoReadNotes": []interface{}{"note-b", "note-a"}},
+			}, nil
+		default:
+			return &protocol.Response{
+				Success:    true,
+				NeedsAgent: &fTrue,
+				StoppedAt:  "lesson_completed",
+				Humanize:   "slow",
+				Message:    "Lesson completed!",
+				Steps:      []string{"step-4"},
+				Data:       map[string]interface{}{"autoReadNotes": []interface{}{"note-c"}},
+			}, nil
+		}
+	}
+
+	initCmd := protocol.Command{Action: "batch", Commands: []protocol.BatchSubCommand{
+		{Action: "lesson", Target: "next"},
+		{Action: "autopilot", Target: "humanize:slow"},
+	}}
+	resp, err := runAutopilotLoop(context.Background(), initCmd, "humanize:slow", "slow", true, mockExec)
+	if err != nil {
+		t.Fatalf("runAutopilotLoop error: %v", err)
+	}
+	if len(calls) != 3 {
+		t.Fatalf("expected 3 chunks, got %d", len(calls))
+	}
+	if calls[0].Action != "batch" || calls[1].Action != "autopilot" || calls[1].Target != "humanize:slow" {
+		t.Fatalf("unexpected chunk dispatch commands: %+v", calls)
+	}
+	if resp.StoppedAt != "lesson_completed" || resp.Humanize != "slow" {
+		t.Fatalf("unexpected final response: %+v", resp)
+	}
+	if strings.Join(resp.Steps, ",") != "step-1,step-2,step-3,step-4" {
+		t.Fatalf("expected merged steps across chunks, got %v", resp.Steps)
+	}
+	notes := resp.Data.(map[string]interface{})["autoReadNotes"].([]interface{})
+	if len(notes) != 3 {
+		t.Fatalf("expected 3 deduplicated merged autoReadNotes, got %v", notes)
+	}
+
+	// 2. Stops immediately on Progress Test without looping
+	ptCalls := 0
+	ptResp, err := runAutopilotLoop(
+		context.Background(),
+		protocol.Command{Action: "autopilot", Target: "humanize:normal"},
+		"humanize:normal",
+		"normal",
+		true,
+		func(ctx context.Context, cmd protocol.Command) (*protocol.Response, error) {
+			ptCalls++
+			return &protocol.Response{
+				Success:    true,
+				NeedsAgent: &fTrue,
+				StoppedAt:  "progress_test_choice",
+				Steps:      []string{"stopped on progress test"},
+			}, nil
+		},
+	)
+	if err != nil || ptCalls != 1 || ptResp.StoppedAt != "progress_test_choice" {
+		t.Fatalf("expected immediate stop on Progress Test, got calls=%d resp=%+v err=%v", ptCalls, ptResp, err)
+	}
+
+	// 3. Respects context cancellation (Ctrl+C) cleanly after chunk 1
+	ctx, cancel := context.WithCancel(context.Background())
+	cancelCalls := 0
+	cResp, err := runAutopilotLoop(
+		ctx,
+		protocol.Command{Action: "autopilot", Target: "humanize:fast"},
+		"humanize:fast",
+		"fast",
+		true,
+		func(c context.Context, cmd protocol.Command) (*protocol.Response, error) {
+			cancelCalls++
+			cancel()
+			return &protocol.Response{
+				Success:    true,
+				NeedsAgent: &fFalse,
+				Steps:      []string{"chunk-1-step"},
+			}, nil
+		},
+	)
+	if err != nil || cancelCalls != 1 || len(cResp.Steps) != 1 || !strings.Contains(cResp.Message, "interrupted") {
+		t.Fatalf("expected graceful Ctrl+C stop preserving chunk 1 steps, got calls=%d resp=%+v err=%v", cancelCalls, cResp, err)
 	}
 }
