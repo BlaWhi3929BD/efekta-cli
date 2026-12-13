@@ -10,7 +10,11 @@
     isIncorrectClass,
     isDisabledClass,
     sleep,
-    callVoiceBridge
+    callVoiceBridge,
+    getHumanizeConfig,
+    humanGaussian,
+    humanRangeMs,
+    humanScaleMs
   } = E;
   const { elementRegistry, idToTextMap, batchElementSnapshot, batchTextSnapshot } = E.state;
 
@@ -233,20 +237,56 @@
       if (innerTarget) el = innerTarget;
     }
 
+    const hCfg = getHumanizeConfig();
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     try {
-      el.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
+      if (hCfg) {
+        const preRect = el.getBoundingClientRect();
+        const vh = win.innerHeight || 900;
+        const vw = win.innerWidth || 1440;
+        const outOfView =
+          preRect.bottom < 0 || preRect.top > vh || preRect.right < 0 || preRect.left > vw;
+        if (outOfView) {
+          el.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+          await sleep(humanRangeMs(160, 340));
+        }
+      } else {
+        el.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
+      }
     } catch (_) {}
 
-    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     const PEvent = win.PointerEvent || PointerEvent;
     const MEvent = win.MouseEvent || MouseEvent;
 
     const rect = el.getBoundingClientRect();
-    const x = rect.left + rect.width / 2;
-    const y = rect.top + rect.height / 2;
-
+    let x = rect.left + rect.width / 2;
+    let y = rect.top + rect.height / 2;
     const doc = el.ownerDocument || document;
     let hitEl = el;
+
+    if (hCfg && rect.width > 6 && rect.height > 6) {
+      const ox = Math.max(-0.26, Math.min(0.26, humanGaussian() * 0.13));
+      const oy = Math.max(-0.26, Math.min(0.26, humanGaussian() * 0.13));
+      const candX = rect.left + rect.width * (0.5 + ox);
+      const candY = rect.top + rect.height * (0.5 + oy);
+      let okHit = true;
+      try {
+        if (typeof doc.elementFromPoint === "function") {
+          const topEl = doc.elementFromPoint(candX, candY);
+          if (topEl && !(topEl === el || el.contains(topEl) || topEl.contains(el))) {
+            okHit = false;
+          }
+        }
+      } catch (_) {}
+      if (okHit) {
+        x = candX;
+        y = candY;
+      }
+      if (E.state.humanizeStats) {
+        E.state.humanizeStats.humanClicks = (E.state.humanizeStats.humanClicks || 0) + 1;
+      }
+    }
+
     try {
       if (typeof doc.elementFromPoint === "function") {
         const topEl = doc.elementFromPoint(x, y);
@@ -276,6 +316,9 @@
     hitEl.dispatchEvent(new PEvent("pointerenter", { ...baseInit, bubbles: false }));
     hitEl.dispatchEvent(new MEvent("mouseover", baseInit));
     hitEl.dispatchEvent(new MEvent("mouseenter", { ...baseInit, bubbles: false }));
+    if (hCfg) {
+      await sleep(humanRangeMs(18, 55));
+    }
     hitEl.dispatchEvent(new PEvent("pointerdown", baseInit));
     hitEl.dispatchEvent(new MEvent("mousedown", baseInit));
 
@@ -285,7 +328,7 @@
       } catch (_) {}
     }
 
-    await sleep(20);
+    await sleep(hCfg ? humanRangeMs(hCfg.clickHoldMs[0], hCfg.clickHoldMs[1]) : 20);
 
     const upInit = { ...baseInit, buttons: 0 };
     hitEl.dispatchEvent(new PEvent("pointerup", upInit));
@@ -309,6 +352,7 @@
   // Simulate Drag and Drop across HTML5 DnD, @dnd-kit (Pointer), and react-beautiful-dnd (Mouse)
   async function simulateDragAndDrop(sourceEl, targetEl) {
     if (!sourceEl || !targetEl) return false;
+    const hCfg = getHumanizeConfig();
 
     // Special handling for Angular CDK sortable list items via accessibility keyboard controls
     try {
@@ -329,7 +373,7 @@
             500
           );
           if (r && r.ok && r.result) {
-            await sleep(60);
+            await sleep(hCfg ? humanRangeMs(180, 420) : 60);
             return true;
           }
         }
@@ -337,19 +381,30 @@
     } catch (_) {}
 
     try {
-      sourceEl.scrollIntoView({ behavior: "instant", block: "center" });
-      targetEl.scrollIntoView({ behavior: "instant", block: "center" });
+      const scrollBehavior = hCfg ? "smooth" : "instant";
+      sourceEl.scrollIntoView({ behavior: scrollBehavior, block: "center" });
+      targetEl.scrollIntoView({ behavior: scrollBehavior, block: "center" });
     } catch (_) {}
 
-    await sleep(10);
+    await sleep(hCfg ? humanRangeMs(90, 200) : 10);
 
     const srcRect = sourceEl.getBoundingClientRect();
     const dstRect = targetEl.getBoundingClientRect();
 
-    const startX = srcRect.left + srcRect.width / 2;
-    const startY = srcRect.top + srcRect.height / 2;
-    const endX = dstRect.left + dstRect.width / 2;
-    const endY = dstRect.top + dstRect.height / 2;
+    const jitterPos = (r) => {
+      if (!hCfg || r.width <= 6 || r.height <= 6) {
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      }
+      const ox = Math.max(-0.2, Math.min(0.2, humanGaussian() * 0.1));
+      const oy = Math.max(-0.2, Math.min(0.2, humanGaussian() * 0.1));
+      return { x: r.left + r.width * (0.5 + ox), y: r.top + r.height * (0.5 + oy) };
+    };
+    const startPt = jitterPos(srcRect);
+    const endPt = jitterPos(dstRect);
+    const startX = startPt.x;
+    const startY = startPt.y;
+    const endX = endPt.x;
+    const endY = endPt.y;
 
     const win = (sourceEl.ownerDocument && sourceEl.ownerDocument.defaultView) || window;
     const doc = sourceEl.ownerDocument || document;
@@ -397,12 +452,35 @@
       }
     } catch (_) {}
 
-    await sleep(40);
+    await sleep(hCfg ? humanRangeMs(55, 130) : 40);
 
-    const steps = 12;
+    const steps = hCfg ? 14 + Math.floor(Math.random() * 9) : 12;
+    // Slight quadratic Bezier arc for natural hand motion under --humanize
+    const dx = endX - startX;
+    const dy = endY - startY;
+    const dist = Math.hypot(dx, dy) || 1;
+    const arcSign = Math.random() < 0.5 ? -1 : 1;
+    const arcMag = hCfg ? Math.min(55, Math.max(12, dist * 0.12)) * (0.6 + Math.random() * 0.8) : 0;
+    const ctrlX = (startX + endX) / 2 + (-dy / dist) * arcMag * arcSign;
+    const ctrlY = (startY + endY) / 2 + (dx / dist) * arcMag * arcSign;
+    if (hCfg && E.state.humanizeStats) {
+      E.state.humanizeStats.bezierDrags = (E.state.humanizeStats.bezierDrags || 0) + 1;
+    }
+
     for (let i = 1; i <= steps; i++) {
-      const curX = startX + ((endX - startX) * i) / steps;
-      const curY = startY + ((endY - startY) * i) / steps;
+      const rawT = i / steps;
+      const t = hCfg
+        ? rawT < 0.5
+          ? 2 * rawT * rawT
+          : 1 - Math.pow(-2 * rawT + 2, 2) / 2
+        : rawT;
+      const omt = 1 - t;
+      const curX = hCfg
+        ? omt * omt * startX + 2 * omt * t * ctrlX + t * t * endX
+        : startX + dx * rawT;
+      const curY = hCfg
+        ? omt * omt * startY + 2 * omt * t * ctrlY + t * t * endY
+        : startY + dy * rawT;
       const moveInit = {
         bubbles: true,
         cancelable: true,
@@ -453,7 +531,7 @@
           })
         );
       }
-      await sleep(25);
+      await sleep(hCfg ? humanRangeMs(16, 38) : 25);
     }
 
     if (dataTransfer && DEvent) {
@@ -526,10 +604,25 @@
     el.value = value;
   }
 
+  const QWERTY_NEIGHBORS = {
+    a: "sqw", b: "vgn", c: "xdfv", d: "sfcxe", e: "wrsd", f: "dgrcv", g: "fhtvb",
+    h: "gjybn", i: "ujko", j: "hkunm", k: "jlim", l: "kop", m: "njk", n: "bhjm",
+    o: "iklp", p: "ol", q: "wa", r: "etdf", s: "awedxz", t: "ryfg", u: "yhji",
+    v: "cfgb", w: "qase", x: "zsdc", y: "tugh", z: "asx"
+  };
+
+  function humanCharDelayMs(ch, hCfg) {
+    if (ch === "\n") return humanRangeMs(hCfg.typeParaMs[0], hCfg.typeParaMs[1]);
+    if (/[.,!?;:]/.test(ch)) return humanRangeMs(hCfg.typePunctMs[0], hCfg.typePunctMs[1]);
+    if (ch === " ") return humanRangeMs(hCfg.typeCharMs[0] * 1.4, hCfg.typeCharMs[1] * 1.7);
+    return humanRangeMs(hCfg.typeCharMs[0], hCfg.typeCharMs[1]);
+  }
+
   // Simulate text typing compatible with React/Angular and contenteditable blanks.
-  // Fast-paths long essay inputs (>30 chars) in <50ms so 120-word writing tasks never time out!
+  // Fast-paths long essay inputs (>50 chars) in <50ms in Turbo mode; types character-by-character under --humanize!
   async function simulateType(el, text, delayMs = 6) {
     if (!el) return false;
+    const hCfg = getHumanizeConfig();
     await dismissOverlaysIfPresent();
     await simulateClick(el);
     try {
@@ -540,12 +633,40 @@
     const isContentEditable =
       el.isContentEditable || el.getAttribute("contenteditable") === "true";
 
+    const typeSingleChar = (curText, ch, inputType = "insertText") => {
+      el.dispatchEvent(
+        new KeyboardEvent("keydown", { key: ch, bubbles: true, cancelable: true })
+      );
+      el.dispatchEvent(
+        new InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType,
+          data: inputType === "insertText" ? ch : null
+        })
+      );
+      if (isContentEditable) {
+        el.textContent = curText;
+      } else {
+        setNativeValue(el, curText);
+      }
+      el.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          cancelable: false,
+          inputType,
+          data: inputType === "insertText" ? ch : null
+        })
+      );
+      el.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
+    };
+
     if (isContentEditable) {
       el.textContent = "";
       el.dispatchEvent(
         new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" })
       );
-      if (str.length > 35) {
+      if (!hCfg && str.length > 35) {
         el.textContent = str;
         el.dispatchEvent(
           new InputEvent("input", {
@@ -556,21 +677,38 @@
           })
         );
       } else {
-        for (const ch of str) {
-          el.dispatchEvent(
-            new KeyboardEvent("keydown", { key: ch, bubbles: true, cancelable: true })
-          );
-          el.textContent += ch;
-          el.dispatchEvent(
-            new InputEvent("input", {
-              bubbles: true,
-              cancelable: false,
-              inputType: "insertText",
-              data: ch
-            })
-          );
-          el.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
-          if (delayMs > 0) await sleep(delayMs);
+        let current = "";
+        for (let idx = 0; idx < str.length; idx++) {
+          const ch = str[idx];
+          if (
+            hCfg &&
+            str.length > 6 &&
+            idx > 0 &&
+            idx < str.length - 1 &&
+            QWERTY_NEIGHBORS[ch] &&
+            Math.random() < hCfg.typoProb
+          ) {
+            const neigh = QWERTY_NEIGHBORS[ch];
+            const wrongCh = neigh[Math.floor(Math.random() * neigh.length)];
+            typeSingleChar(current + wrongCh, wrongCh, "insertText");
+            await sleep(humanRangeMs(110, 230));
+            typeSingleChar(current, "Backspace", "deleteContentBackward");
+            await sleep(humanRangeMs(55, 125));
+            if (E.state.humanizeStats) {
+              E.state.humanizeStats.typosFixed = (E.state.humanizeStats.typosFixed || 0) + 1;
+            }
+          }
+          current += ch;
+          typeSingleChar(current, ch, "insertText");
+          if (hCfg) {
+            if (E.state.humanizeStats) {
+              E.state.humanizeStats.typedChars = (E.state.humanizeStats.typedChars || 0) + 1;
+            }
+            const d = humanCharDelayMs(ch, hCfg);
+            if (d > 0) await sleep(d);
+          } else if (delayMs > 0) {
+            await sleep(delayMs);
+          }
         }
       }
       el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -582,7 +720,7 @@
       new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" })
     );
 
-    if (str.length > 50) {
+    if (!hCfg && str.length > 50) {
       setNativeValue(el, str);
       el.dispatchEvent(
         new InputEvent("beforeinput", {
@@ -616,34 +754,51 @@
 
     const stepDelay = delayMs || 4;
     let current = "";
-    for (const ch of str) {
+    for (let idx = 0; idx < str.length; idx++) {
+      const ch = str[idx];
+      if (
+        hCfg &&
+        str.length > 6 &&
+        idx > 0 &&
+        idx < str.length - 1 &&
+        QWERTY_NEIGHBORS[ch] &&
+        Math.random() < hCfg.typoProb
+      ) {
+        const neigh = QWERTY_NEIGHBORS[ch];
+        const wrongCh = neigh[Math.floor(Math.random() * neigh.length)];
+        typeSingleChar(current + wrongCh, wrongCh, "insertText");
+        await sleep(humanRangeMs(110, 230));
+        typeSingleChar(current, "Backspace", "deleteContentBackward");
+        await sleep(humanRangeMs(55, 125));
+        if (E.state.humanizeStats) {
+          E.state.humanizeStats.typosFixed = (E.state.humanizeStats.typosFixed || 0) + 1;
+        }
+      }
       current += ch;
-      el.dispatchEvent(
-        new KeyboardEvent("keydown", { key: ch, bubbles: true, cancelable: true })
-      );
-      el.dispatchEvent(
-        new InputEvent("beforeinput", {
-          bubbles: true,
-          cancelable: true,
-          inputType: "insertText",
-          data: ch
-        })
-      );
-      setNativeValue(el, current);
-      el.dispatchEvent(
-        new InputEvent("input", {
-          bubbles: true,
-          cancelable: false,
-          inputType: "insertText",
-          data: ch
-        })
-      );
-      el.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
-      if (stepDelay > 0) await sleep(stepDelay);
+      typeSingleChar(current, ch, "insertText");
+      if (hCfg) {
+        if (E.state.humanizeStats) {
+          E.state.humanizeStats.typedChars = (E.state.humanizeStats.typedChars || 0) + 1;
+        }
+        const d = humanCharDelayMs(ch, hCfg);
+        if (d > 0) await sleep(d);
+      } else if (stepDelay > 0) {
+        await sleep(stepDelay);
+      }
     }
     el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
     el.dispatchEvent(new FocusEvent("blur", { bubbles: true, composed: true }));
+    if (hCfg && str.length > 50) {
+      try {
+        const efId = el.getAttribute("data-efekta-id") || "";
+        await callVoiceBridge({
+          type: "triggerZoneInput",
+          efId
+        });
+      } catch (_) {}
+      await sleep(humanScaleMs(80));
+    }
     return true;
   }
 

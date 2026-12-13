@@ -9,8 +9,221 @@
     batchTextSnapshot: new Map(),
     inBatchExecution: false,
     lastKnownTabUrl: "",
-    lastOpenedGapEl: null
+    lastOpenedGapEl: null,
+    humanize: null,
+    humanizeDeadline: 0,
+    humanizeTimeScale: 1,
+    humanizeStats: null
   };
+
+  const HUMANIZE_PROFILES = {
+    fast: {
+      level: "fast",
+      scale: 0.55,
+      videoRate: 1.5,
+      clickHoldMs: [40, 95],
+      preActionMs: [450, 1100],
+      betweenItemsMs: [350, 850],
+      afterWrongMs: [450, 950],
+      beforeNextMs: [350, 800],
+      readBaseMs: [700, 1400],
+      readPerWordMs: 22,
+      readMaxMs: 5500,
+      scrollSteps: [2, 3],
+      scrollPauseMs: [350, 750],
+      typeCharMs: [28, 68],
+      typePunctMs: [120, 260],
+      typeParaMs: [600, 1200],
+      typoProb: 0.006,
+      microBreakProb: 0.14,
+      microBreakMs: [1500, 3200],
+      noiseRetryMs: [800, 1600],
+      drillBetweenMs: [700, 1400],
+      chunkBudgetMs: 165000
+    },
+    normal: {
+      level: "normal",
+      scale: 1.0,
+      videoRate: 1.25,
+      clickHoldMs: [55, 140],
+      preActionMs: [900, 2200],
+      betweenItemsMs: [650, 1550],
+      afterWrongMs: [850, 1750],
+      beforeNextMs: [600, 1450],
+      readBaseMs: [1200, 2400],
+      readPerWordMs: 38,
+      readMaxMs: 10500,
+      scrollSteps: [2, 4],
+      scrollPauseMs: [650, 1450],
+      typeCharMs: [48, 120],
+      typePunctMs: [220, 500],
+      typeParaMs: [1100, 2300],
+      typoProb: 0.012,
+      microBreakProb: 0.18,
+      microBreakMs: [2800, 6200],
+      noiseRetryMs: [1500, 2900],
+      drillBetweenMs: [1200, 2400],
+      chunkBudgetMs: 175000
+    },
+    slow: {
+      level: "slow",
+      scale: 1.65,
+      videoRate: 1.0,
+      clickHoldMs: [75, 185],
+      preActionMs: [1600, 3600],
+      betweenItemsMs: [1100, 2600],
+      afterWrongMs: [1400, 2900],
+      beforeNextMs: [1000, 2400],
+      readBaseMs: [2000, 4000],
+      readPerWordMs: 60,
+      readMaxMs: 16000,
+      scrollSteps: [3, 5],
+      scrollPauseMs: [1000, 2100],
+      typeCharMs: [75, 175],
+      typePunctMs: [350, 800],
+      typeParaMs: [1800, 3800],
+      typoProb: 0.018,
+      microBreakProb: 0.24,
+      microBreakMs: [4500, 9500],
+      noiseRetryMs: [2200, 4200],
+      drillBetweenMs: [1800, 3500],
+      chunkBudgetMs: 180000
+    }
+  };
+
+  function parseHumanizeSpec(spec = "") {
+    const tokens = String(spec || "").trim().split(/\s+/).filter(Boolean);
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i].toLowerCase();
+      const eqMatch = tok.match(/^(?:--)?humanize(?:=|:)(fast|normal|slow)$/);
+      if (eqMatch) {
+        return Object.assign({}, HUMANIZE_PROFILES[eqMatch[1]]);
+      }
+      if (tok === "--humanize" || tok === "humanize") {
+        const next = (tokens[i + 1] || "").toLowerCase();
+        if (next === "fast" || next === "normal" || next === "slow") {
+          return Object.assign({}, HUMANIZE_PROFILES[next]);
+        }
+        return Object.assign({}, HUMANIZE_PROFILES.normal);
+      }
+    }
+    return null;
+  }
+
+  function getHumanizeConfig() {
+    return E.state.humanize || null;
+  }
+
+  function humanGaussian() {
+    let u = 0;
+    let v = 0;
+    while (u <= 1e-7) u = Math.random();
+    while (v <= 1e-7) v = Math.random();
+    const z = Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+    return Math.max(-2.2, Math.min(2.2, z));
+  }
+
+  function humanScaleMs(rawMs) {
+    const rawScale = Number(E.state.humanizeTimeScale);
+    const ts = Number.isFinite(rawScale) && rawScale >= 0 ? rawScale : 1;
+    return Math.max(0, Math.round(rawMs * ts));
+  }
+
+  // Right-skewed human timing distribution inside [minMs, maxMs] (most actions near lower-middle, occasional slower tail)
+  function humanRangeMs(minMs, maxMs) {
+    const lo = Math.max(0, Number(minMs) || 0);
+    const hi = Math.max(lo, Number(maxMs) || lo);
+    if (hi <= lo) return humanScaleMs(lo);
+    const z = humanGaussian();
+    const norm = Math.max(0, Math.min(1, (z + 2.2) / 4.4));
+    // Skew slightly right: t^1.35 concentrates most samples in lower-mid while allowing natural longer pauses
+    const skewed = Math.pow(norm, 1.35);
+    return humanScaleMs(lo + (hi - lo) * skewed);
+  }
+
+  function countWordsSimple(text) {
+    const s = String(text || "").trim();
+    if (!s) return 0;
+    return s.split(/\s+/).filter(Boolean).length;
+  }
+
+  async function humanPause(kind, extraText = "") {
+    const cfg = E.state.humanize;
+    if (!cfg) return 0;
+
+    const words = typeof extraText === "number" ? extraText : countWordsSimple(extraText);
+    let rawMs = 0;
+
+    switch (kind) {
+      case "pre_action": {
+        const base = humanRangeMs(cfg.preActionMs[0], cfg.preActionMs[1]);
+        const wordBonus = humanScaleMs(Math.min(1800, words * 18) * cfg.scale);
+        rawMs = base + wordBonus;
+        break;
+      }
+      case "between_items":
+        rawMs = humanRangeMs(cfg.betweenItemsMs[0], cfg.betweenItemsMs[1]);
+        break;
+      case "between_tokens":
+        rawMs = humanRangeMs(cfg.betweenItemsMs[0] * 0.45, cfg.betweenItemsMs[1] * 0.55);
+        break;
+      case "after_wrong":
+        rawMs = humanRangeMs(cfg.afterWrongMs[0], cfg.afterWrongMs[1]);
+        break;
+      case "before_next":
+        rawMs = humanRangeMs(cfg.beforeNextMs[0], cfg.beforeNextMs[1]);
+        break;
+      case "step_skip":
+        rawMs = humanRangeMs(cfg.beforeNextMs[0] * 1.2, cfg.beforeNextMs[1] * 1.45);
+        break;
+      case "read": {
+        const base = humanRangeMs(cfg.readBaseMs[0], cfg.readBaseMs[1]);
+        const perWord = humanScaleMs(words * cfg.readPerWordMs);
+        const cap = humanScaleMs(cfg.readMaxMs);
+        rawMs = Math.min(cap, base + perWord);
+        break;
+      }
+      case "noise_retry":
+        rawMs = humanRangeMs(cfg.noiseRetryMs[0], cfg.noiseRetryMs[1]);
+        break;
+      case "drill_between":
+        rawMs = humanRangeMs(cfg.drillBetweenMs[0], cfg.drillBetweenMs[1]);
+        break;
+      case "micro_break":
+        if (Math.random() >= cfg.microBreakProb) return 0;
+        rawMs = humanRangeMs(cfg.microBreakMs[0], cfg.microBreakMs[1]);
+        break;
+      default:
+        rawMs = humanRangeMs(cfg.betweenItemsMs[0], cfg.betweenItemsMs[1]);
+        break;
+    }
+
+    if (E.state.humanizeDeadline > 0 && Date.now() >= E.state.humanizeDeadline) {
+      rawMs = Math.min(rawMs, humanScaleMs(160));
+    }
+
+    if (E.state.humanizeStats) {
+      E.state.humanizeStats.pauses = (E.state.humanizeStats.pauses || 0) + 1;
+      E.state.humanizeStats.totalPauseMs = (E.state.humanizeStats.totalPauseMs || 0) + rawMs;
+    }
+    if (rawMs > 0) await sleep(rawMs);
+    return rawMs;
+  }
+
+  function humanShuffle(arr) {
+    if (!E.state.humanize || !Array.isArray(arr) || arr.length <= 1) return arr;
+    const copy = arr.slice();
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = copy[i];
+      copy[i] = copy[j];
+      copy[j] = tmp;
+    }
+    if (E.state.humanizeStats) {
+      E.state.humanizeStats.shuffles = (E.state.humanizeStats.shuffles || 0) + 1;
+    }
+    return copy;
+  }
 
   const EVT_IN = "efekta:in";
   const EVT_OUT = "efekta:out";
@@ -171,6 +384,14 @@
 
 
   Object.assign(E, {
+    HUMANIZE_PROFILES,
+    parseHumanizeSpec,
+    getHumanizeConfig,
+    humanGaussian,
+    humanScaleMs,
+    humanRangeMs,
+    humanPause,
+    humanShuffle,
     sanitizeUrl,
     isStudyPlayerFrame,
     getClassName,

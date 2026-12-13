@@ -389,6 +389,7 @@
       let stoppedAt;
       let needsAgent;
       let steps;
+      let humanize;
       try {
         for (const sub of commands) {
           const subAct = String(sub.action || "").toLowerCase();
@@ -407,6 +408,7 @@
           if (r.stoppedAt) stoppedAt = r.stoppedAt;
           if (typeof r.needsAgent === "boolean") needsAgent = r.needsAgent;
           if (Array.isArray(r.steps) && r.steps.length > 0) steps = r.steps;
+          if (r.humanize) humanize = r.humanize;
           results.push({ action: sub.action, target: sub.target, ...r });
           if (stoppedAt === "human_verification_required") break;
           if (!r.success && sub.stopOnError) break;
@@ -430,6 +432,7 @@
         error: allOk ? undefined : (firstErr?.error || firstErr?.message || "Batch command failed"),
         ...(stoppedAt ? { stoppedAt } : {}),
         ...(typeof needsAgent === "boolean" ? { needsAgent } : {}),
+        ...(humanize ? { humanize } : {}),
         ...(steps ? { steps } : {}),
         results,
         data: finalState

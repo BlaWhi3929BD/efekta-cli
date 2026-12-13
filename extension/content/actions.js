@@ -17,7 +17,10 @@
     getAllDocs,
     findInteractiveByText,
     resolveElement,
-    inspectState
+    inspectState,
+    getHumanizeConfig,
+    humanRangeMs,
+    humanPause
   } = E;
   const { idToTextMap, batchTextSnapshot } = E.state;
 
@@ -693,8 +696,60 @@
     return scrolledAny;
   }
 
+  // Humanized reading scroll: scrolls in 2-5 smooth chunks with natural reading pauses instead of instant jump to bottom
+  async function scrollReadingHumanized(docs) {
+    const hCfg = getHumanizeConfig();
+    if (!hCfg) return scrollContainerElements(docs, null);
+    let scrolledAny = false;
+    const selector =
+      ".task-area, [cdkscrollable], .tasks-scroll-internal, .scrollable-panel, [class*='scrollable'], .content, .reading-activity__content, .task-wp";
+    const stepCount =
+      hCfg.scrollSteps[0] +
+      Math.floor(Math.random() * Math.max(1, hCfg.scrollSteps[1] - hCfg.scrollSteps[0] + 1));
+
+    const targets = [];
+    for (const doc of docs || getAllDocs()) {
+      const scrollables = Array.from(doc.querySelectorAll(selector));
+      const rootScroller = doc.scrollingElement || doc.documentElement;
+      if (rootScroller && !scrollables.includes(rootScroller)) scrollables.push(rootScroller);
+      if (doc.body && !scrollables.includes(doc.body)) scrollables.push(doc.body);
+      for (const el of scrollables) {
+        if (el.scrollHeight > el.clientHeight + 20) targets.push(el);
+      }
+    }
+
+    for (let s = 1; s <= stepCount; s++) {
+      const frac = s / stepCount;
+      for (const el of targets) {
+        const targetTop = Math.floor((el.scrollHeight - el.clientHeight) * frac);
+        if (typeof el.scrollTo === "function") {
+          try {
+            el.scrollTo({ top: targetTop, behavior: "smooth" });
+          } catch (_) {
+            el.scrollTop = targetTop;
+          }
+        } else {
+          el.scrollTop = targetTop;
+        }
+        el.dispatchEvent(new Event("scroll", { bubbles: true }));
+        scrolledAny = true;
+      }
+      if (scrolledAny) {
+        if (E.state.humanizeStats) {
+          E.state.humanizeStats.smoothScrolls = (E.state.humanizeStats.smoothScrolls || 0) + 1;
+        }
+        await sleep(humanRangeMs(hCfg.scrollPauseMs[0], hCfg.scrollPauseMs[1]));
+      }
+    }
+    if (!scrolledAny) {
+      return scrollContainerElements(docs, null);
+    }
+    return true;
+  }
+
   // Click Angular's overlay Play controls on passive intro/reading media cards (unlocks video_stage in ~100ms)
   async function clickPassiveMediaControls(docs) {
+    const hCfg = getHumanizeConfig();
     let clickedAny = false;
     for (const doc of docs || getAllDocs()) {
       const mediaBtns = Array.from(
@@ -703,8 +758,11 @@
         )
       ).filter((b) => isVisible(b) && !b.disabled);
       for (const b of mediaBtns) {
+        if (hCfg && clickedAny && probeFastStatus(docs).canProceed) {
+          break;
+        }
         await simulateClick(b);
-        await sleep(80);
+        await sleep(hCfg ? humanRangeMs(900, 2100) : 80);
         clickedAny = true;
       }
     }
@@ -713,10 +771,13 @@
 
   // Fast-forward passive video/audio cleanly under Firefox & Chrome autoplay policies by muting before play(),
   // waiting for network Range buffering if remote src is present, with direct duration + timeupdate/ended fallback.
+  // Under --humanize, plays naturally at hCfg.videoRate (1.0x-1.5x) without seeking straight to duration!
   async function fastForwardPassiveMedia(docs) {
     docs = docs || getAllDocs();
+    const hCfg = getHumanizeConfig();
     let count = 0;
     let hasRemoteSrc = false;
+    let maxDurSec = 0;
     for (const doc of docs) {
       for (const v of Array.from(doc.querySelectorAll("video, audio"))) {
         try {
@@ -724,9 +785,14 @@
             if (v.currentSrc || v.getAttribute("src") || (v.querySelector && v.querySelector("source[src]"))) {
               hasRemoteSrc = true;
             }
+            if (v.duration > maxDurSec) maxDurSec = v.duration;
             v.muted = true;
             v.defaultMuted = true;
-            v.currentTime = Math.max(0, v.duration - 0.35);
+            if (hCfg) {
+              v.playbackRate = hCfg.videoRate || 1.25;
+            } else {
+              v.currentTime = Math.max(0, v.duration - 0.35);
+            }
             try {
               const p = v.play();
               if (p && typeof p.catch === "function") p.catch(() => {});
@@ -737,6 +803,37 @@
       }
     }
     if (count === 0) return 0;
+
+    if (hCfg) {
+      const rate = hCfg.videoRate || 1.25;
+      const naturalMs = Math.min(115000, Math.round((maxDurSec / rate) * 1000) + 5000);
+      const scale = Number.isFinite(Number(E.state.humanizeTimeScale)) ? Number(E.state.humanizeTimeScale) : 1;
+      const maxWaitMs = Math.max(250, Math.round(naturalMs * scale));
+      const waitStart = Date.now();
+      while (Date.now() - waitStart < maxWaitMs) {
+        if (E.state.humanizeDeadline > 0 && Date.now() >= E.state.humanizeDeadline) break;
+        await sleep(Math.min(250, Math.max(20, Math.round(250 * scale))));
+        if (probeFastStatus(docs).canProceed) return count;
+        const allEnded = docs.every((doc) =>
+          Array.from(doc.querySelectorAll("video, audio")).every((v) => !isFinite(v.duration) || v.duration <= 0 || v.ended)
+        );
+        if (allEnded) return count;
+      }
+      // Only fall back to synthetic ended if playback stayed stuck (e.g. headless/mock DOM without real media clock)
+      for (const doc of docs) {
+        for (const v of Array.from(doc.querySelectorAll("video, audio"))) {
+          try {
+            if (isFinite(v.duration) && v.duration > 0 && !v.ended && (v.paused || v.currentTime <= 0.05)) {
+              v.currentTime = v.duration;
+              v.dispatchEvent(new Event("timeupdate"));
+              v.dispatchEvent(new Event("ended"));
+            }
+          } catch (_) {}
+        }
+      }
+      await sleep(180);
+      return count;
+    }
 
     const maxWaitMs = hasRemoteSrc ? 2200 : 900;
     const waitStart = Date.now();
@@ -774,6 +871,9 @@
     let hops = 0;
 
     for (let step = 0; step < maxHops; step++) {
+      if (step > 0 && getHumanizeConfig() && E.state.humanizeDeadline > 0 && Date.now() >= E.state.humanizeDeadline) {
+        break;
+      }
       await dismissOverlaysIfPresent();
       await waitUntilUnlocked(1500);
       let st = inspectState();
@@ -891,9 +991,23 @@
       // Priority 1: Auto-unlock reading/presentation/intro cards by scrolling containers + viewport
       if (!st.canProceed && !isInteractiveTask) {
         const docs = getAllDocs();
-        if (scrollContainerElements(docs, null)) {
+        const didScroll = getHumanizeConfig()
+          ? await scrollReadingHumanized(docs)
+          : scrollContainerElements(docs, null);
+        if (didScroll) {
           await sleep(180);
           st = inspectState();
+        }
+      }
+
+      // Under --humanize, dwell naturally to read passive/presentation cards and pause before clicking Next
+      if (getHumanizeConfig() && !clickedTarget && !isInteractiveTask && st.exerciseType !== "lesson_overview") {
+        const readableText = `${st.prompt || ""} ${(st.contextText || []).join(" ")}`.trim();
+        if (st.exerciseType === "passive_screen" && readableText.length > 0) {
+          await humanPause("read", readableText);
+        }
+        if (/step passed|well done|congratulations/i.test(readableText)) {
+          await humanPause("micro_break");
         }
       }
 
@@ -901,6 +1015,7 @@
       if (!clickedTarget && st.canProceed && st.nextButtonId) {
         const btn = resolveElement(st.nextButtonId);
         if (btn) {
+          await humanPause("before_next");
           await simulateClick(btn);
           clickedTarget = st.nextButtonId;
         }

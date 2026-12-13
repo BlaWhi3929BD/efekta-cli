@@ -21,7 +21,9 @@
     isProgressTest,
     inspectState,
     waitForCondition,
-    executeAutoNext
+    executeAutoNext,
+    getHumanizeConfig,
+    humanPause
   } = E;
   const { elementRegistry, idToTextMap } = E.state;
 
@@ -552,6 +554,7 @@
       // Otherwise click Next to advance to the next phrase (e.g. 1/5 -> 2/5)
       const nextEl = resolveElement(postSt.nextButtonId);
       if (!nextEl) break;
+      await humanPause("drill_between");
       await simulateClick(nextEl);
       await sleep(380);
       await waitUntilUnlocked(1500);
@@ -576,7 +579,8 @@
     }
     let skipped = 0;
     const t0 = Date.now();
-    for (let guard = 0; guard < 20 && Date.now() - t0 < 15000; guard++) {
+    const maxSkipMs = getHumanizeConfig() ? 45000 : 15000;
+    for (let guard = 0; guard < 20 && Date.now() - t0 < maxSkipMs; guard++) {
       await dismissOverlaysIfPresent();
       await waitUntilUnlocked(1000);
       const st = inspectState();
@@ -585,6 +589,11 @@
       if (!skipBtnMeta) break;
       const skipEl = resolveElement(skipBtnMeta.id);
       if (!skipEl) break;
+      if (skipped > 0) {
+        await humanPause("drill_between");
+      } else {
+        await humanPause("pre_action", st.prompt || "");
+      }
       await simulateClick(skipEl);
       skipped++;
       await sleep(150);

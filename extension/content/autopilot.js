@@ -26,13 +26,16 @@
     isAvatarContext,
     findSkipButtonEl,
     executeDialogue,
-    executeEssay
+    executeEssay,
+    parseHumanizeSpec,
+    humanPause
   } = E;
 
   async function executeAutopilot(spec = "") {
     const tokens = String(spec || "").split(/\s+/).filter(Boolean);
     const speakDrills = tokens.some((t) => /^speak$/i.test(t));
     const maxSteps = Number(tokens.find((t) => /^\d+$/.test(t))) || 40;
+    const humanizeCfg = parseHumanizeSpec(spec);
     const steps = [];
     const notes = [];
     const jumpedToActivities = new Set();
@@ -42,15 +45,36 @@
     let same = 0;
     let emptyWaits = 0;
     const t0 = Date.now();
+    const timeBudgetMs = humanizeCfg ? humanizeCfg.chunkBudgetMs : 150000;
 
     const finish = (extra) => ({
       success: true,
       steps,
       autoReadNotes: notes,
+      ...(humanizeCfg ? { humanize: humanizeCfg.level } : {}),
       ...extra
     });
 
-    for (let i = 0; i < maxSteps && Date.now() - t0 < 150000; i++) {
+    const prevHumanize = E.state.humanize;
+    const prevDeadline = E.state.humanizeDeadline;
+    if (humanizeCfg) {
+      E.state.humanize = humanizeCfg;
+      E.state.humanizeDeadline = t0 + timeBudgetMs;
+      E.state.humanizeStats = {
+        level: humanizeCfg.level,
+        pauses: 0,
+        totalPauseMs: 0,
+        smoothScrolls: 0,
+        typedChars: 0,
+        typosFixed: 0,
+        shuffles: 0,
+        bezierDrags: 0,
+        humanClicks: 0
+      };
+    }
+
+    try {
+      for (let i = 0; i < maxSteps && Date.now() - t0 < timeBudgetMs; i++) {
       const st = inspectState();
       const actSig = ((st.agentHint && st.agentHint.activities) || []).join(",");
       const optSig = ((st.agentHint && st.agentHint.options) || []).join(",");
@@ -185,6 +209,7 @@
         jumpedToActivities.add(summaryJumpKey);
         const sumEl = resolveElement(stepPlan.summaryEl.id);
         if (sumEl) {
+          await humanPause("step_skip");
           await simulateClick(sumEl);
           await sleep(350);
           steps.push(`step-planner: step already passable (${stepPlan.passedCount}/${stepPlan.total}), skipping directly to ${stepPlan.summaryEl.id}`);
@@ -193,7 +218,17 @@
       }
 
       if (isAvatarContext(st)) {
-        const remainingDialogueMs = Math.max(20000, 260000 - (Date.now() - t0));
+        // Under --humanize, if >55% of chunk budget is already spent and we made progress, yield cleanly so the next
+        // chunk gets a full fresh budget for the entire multi-turn avatar dialogue!
+        if (humanizeCfg && steps.length > 0 && Date.now() - t0 > timeBudgetMs * 0.55) {
+          return finish({
+            needsAgent: false,
+            message: "Autopilot chunk budget reached before avatar dialogue - continuing next chunk."
+          });
+        }
+        const remainingDialogueMs = humanizeCfg
+          ? Math.max(45000, timeBudgetMs + 65000 - (Date.now() - t0))
+          : Math.max(20000, 260000 - (Date.now() - t0));
         const r = await executeDialogue("", remainingDialogueMs);
         steps.push(`dialogue: ${r.message}`);
         if (!r.success) return finish({ success: false, needsAgent: true, stoppedAt: "speaking_avatar", message: r.message });
@@ -291,6 +326,14 @@
       }
 
       if (t === "writing_essay") {
+        // Under --humanize, typing a 150+ word essay char-by-char can take 1-2 minutes; if >50% of this chunk's
+        // budget is already spent and we made progress, hand off cleanly to a fresh chunk so we never hit timeout!
+        if (humanizeCfg && steps.length > 0 && Date.now() - t0 > timeBudgetMs * 0.5) {
+          return finish({
+            needsAgent: false,
+            message: "Autopilot chunk budget reached before writing essay - continuing next chunk."
+          });
+        }
         const r = await executeEssay("auto");
         steps.push(`essay: ${r.message || r.error || "failed"}`);
         if (r.success) {
@@ -448,6 +491,10 @@
       }
     }
     return finish({ needsAgent: false, message: "Autopilot step budget reached - run 'autopilot' again to continue." });
+    } finally {
+      E.state.humanize = prevHumanize;
+      E.state.humanizeDeadline = prevDeadline;
+    }
   }
 
   // Turbo Action 12: Autonomous Lesson Selector & Navigator ("lesson")

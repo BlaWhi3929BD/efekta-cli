@@ -25,7 +25,10 @@
     inspectState,
     getVisibleDrawerOptionNodes,
     executePair,
-    executeSkipDrill
+    executeSkipDrill,
+    getHumanizeConfig,
+    humanPause,
+    humanShuffle
   } = E;
 
   function isCheckOrSubmitButton(st) {
@@ -76,8 +79,14 @@
           (el.querySelector && el.querySelector(".incorrect, .is-incorrect")))
       );
 
+    const orderedCandidates = humanShuffle(candidates);
+    await humanPause(
+      "pre_action",
+      `${initialState.prompt || ""} ${(initialState.contextText || []).join(" ")} ${orderedCandidates.map((c) => c.text).join(" ")}`
+    );
+
     const clicked = [];
-    for (const { meta, domEl, text } of candidates) {
+    for (const { meta, domEl, text } of orderedCandidates) {
       await waitUntilUnlocked(1200);
       const targetEl = domEl && domEl.isConnected ? domEl : findInteractiveByText(text);
       if (!targetEl) continue;
@@ -141,9 +150,13 @@
           // Wait for Catalyst's .incorrect shake animation lock to clear before clicking the next option!
           await sleep(240);
           await waitUntilUnlocked(1200);
+          await humanPause("after_wrong");
           break;
         }
         if (sawOutcome) {
+          if (!probeFastStatus().hasCheckBtn) {
+            await humanPause("between_items");
+          }
           break;
         }
         // If click produced neither .correct nor .incorrect nor Check button (swallowed during cooldown), wait and retry once
@@ -468,6 +481,8 @@
 
     let activeGapBtn = null;
     let activeGapHost = null;
+    const initGapSt = inspectState();
+    await humanPause("pre_action", `${initGapSt.prompt || ""} ${(initGapSt.contextText || []).join(" ")}`);
 
     for (let guard = 0; guard < 60; guard++) {
       await waitSelectionGapSettle(2000, activeGapHost);
@@ -632,7 +647,8 @@
         candidates = getUntriedEnabled(opts);
       }
 
-      const opt = candidates[0] || enabledOpts[0] || null;
+      const pickPool = candidates.length > 0 ? humanShuffle(candidates) : humanShuffle(enabledOpts);
+      const opt = pickPool[0] || null;
       if (!opt) break;
 
       const wordText = cleanText(opt);
@@ -700,12 +716,14 @@
         activeGapHost = null;
         E.state.lastOpenedGapEl = null;
         await sleep(100);
+        await humanPause("between_items");
         continue;
       }
 
       if (wasWrong) {
         await waitSelectionGapSettle(2000, gapHost);
         await sleep(120);
+        await humanPause("after_wrong");
         // Stay on this exact gapHost/gapBtn and force fresh drawer open on next iteration
         activeGapBtn =
           (gapHost && gapHost.querySelector && gapHost.querySelector("button.selection-gap-button")) || gapBtn;
@@ -719,6 +737,7 @@
         activeGapBtn = null;
         activeGapHost = null;
         E.state.lastOpenedGapEl = null;
+        await humanPause("between_items");
         continue;
       }
 
@@ -753,6 +772,7 @@
     const sorted = [];
     const triedByItem = new Map();
     const exhaustedItems = new Set();
+    await humanPause("pre_action", (inspectState().prompt || ""));
 
     for (let guard = 0; guard < 36; guard++) {
       await waitUntilUnlocked(2400);
@@ -779,7 +799,7 @@
       if (!triedByItem.has(itemKey)) triedByItem.set(itemKey, new Set());
       const triedSlots = triedByItem.get(itemKey);
 
-      const candidateSlots = slotEls.filter((s) => !triedSlots.has(s.text || s.id));
+      const candidateSlots = humanShuffle(slotEls.filter((s) => !triedSlots.has(s.text || s.id)));
       if (candidateSlots.length === 0) {
         exhaustedItems.add(itemKey);
         continue;
@@ -792,7 +812,7 @@
         if (!slotEl || !itemEl.isConnected) break;
 
         await simulateClick(itemEl);
-        await sleep(85);
+        await sleep(getHumanizeConfig() ? 180 : 85);
         await simulateClick(slotEl);
 
         const cStart = Date.now();
@@ -816,11 +836,13 @@
         if (committed) {
           sorted.push(`${itemMeta.text} -> ${slotMeta.text}`);
           await sleep(90);
+          await humanPause("between_items");
           break;
         }
         if (wasWrong) {
           await sleep(260);
           await waitUntilUnlocked(2400);
+          await humanPause("after_wrong");
         }
       }
       if (!committed && triedSlots.size >= slotEls.length) {
@@ -860,6 +882,7 @@
     };
 
     let usedHeuristic = false;
+    await humanPause("pre_action", (inspectState().prompt || ""));
 
     for (let guard = 0; guard < 36; guard++) {
       await waitUntilUnlocked(2400);
@@ -906,7 +929,7 @@
         if (!leftEl) break;
 
         const candidates = activeItems.filter((r) => !triedPairs.has(`${leftMeta.text}||${r.text}`));
-        const pool = candidates.length > 0 ? candidates : activeItems;
+        const pool = humanShuffle(candidates.length > 0 ? candidates : activeItems);
 
         for (const rightMeta of pool) {
           triedPairs.add(`${leftMeta.text}||${rightMeta.text}`);
@@ -914,7 +937,7 @@
           if (!rightEl || isCardDone(leftEl) || isCardCoolingDown(leftEl)) break;
 
           await simulateClick(leftEl);
-          await sleep(85);
+          await sleep(getHumanizeConfig() ? 180 : 85);
           await simulateClick(rightEl);
 
           let paired = false;
@@ -934,11 +957,13 @@
           if (paired) {
             matched.push(`${leftMeta.text} -> ${rightMeta.text}`);
             await sleep(90);
+            await humanPause("between_items");
             break;
           }
           if (wasWrong) {
             await sleep(260);
             await waitUntilUnlocked(2400);
+            await humanPause("after_wrong");
           }
         }
         continue;
@@ -970,7 +995,7 @@
       const firstEl = resolveElement(firstMeta.id);
       if (!firstEl) break;
       const others = activeCards.slice(1).filter((c) => !triedPairs.has(`${firstMeta.text}||${c.text}`));
-      const pool = others.length > 0 ? others : activeCards.slice(1);
+      const pool = humanShuffle(others.length > 0 ? others : activeCards.slice(1));
 
       for (const secondMeta of pool) {
         triedPairs.add(`${firstMeta.text}||${secondMeta.text}`);
@@ -979,7 +1004,7 @@
         if (!secondEl || isCardDone(firstEl) || isCardCoolingDown(firstEl)) break;
 
         await simulateClick(firstEl);
-        await sleep(85);
+        await sleep(getHumanizeConfig() ? 180 : 85);
         await simulateClick(secondEl);
 
         let paired = false;
@@ -999,11 +1024,13 @@
         if (paired) {
           matched.push(`${firstMeta.text} -> ${secondMeta.text}`);
           await sleep(90);
+          await humanPause("between_items");
           break;
         }
         if (wasWrong) {
           await sleep(260);
           await waitUntilUnlocked(2400);
+          await humanPause("after_wrong");
         }
       }
     }
@@ -1100,7 +1127,8 @@
     };
 
     // Ensure data-efekta-id attributes are assigned before any cdkSort drag
-    inspectState();
+    const initOrdSt = inspectState();
+    await humanPause("pre_action", `${initOrdSt.prompt || ""} ${(initOrdSt.contextText || []).join(" ")}`);
 
     // Initial check: if Check is disabled before any drag, drag the last two UNLOCKED items to enable Check
     let checkedInit = await clickCheckBtn();
@@ -1230,12 +1258,14 @@
       consecutiveNoMove = 0;
 
       const prevLocked = countLocked();
+      await humanPause("between_items");
       const checked = await clickCheckBtn();
       if (checked) {
         if (candText) triedByPos.get(targetPosIdx).add(candText);
         if (countLocked() > prevLocked) {
           exhaustedPositions.clear();
         }
+        await humanPause("after_wrong");
       }
     }
 
@@ -1266,6 +1296,7 @@
     if (!hasTypingStatusTable) {
       return { success: false, message: "Free-text blanks require contextual answer" };
     }
+    await humanPause("pre_action", (inspectState().prompt || ""));
 
     const noteWords = [];
     for (const line of notes || []) {
@@ -1477,9 +1508,11 @@
         if (rowSolved) {
           filled.push(cand);
           await sleep(100);
+          await humanPause("between_items");
           break;
         }
         await sleep(140);
+        await humanPause("after_wrong");
       }
       if (!rowSolved) break;
     }
@@ -1755,6 +1788,7 @@
     const triedByPos = new Map(); // absPos -> Set of normalized keys already known wrong at absPos
     const recentPlans = new Set();
     let rounds = 0;
+    await humanPause("pre_action", getPoolBtns().map((b) => cleanText(b)).join(" "));
 
     const markTriedAt = (absPos, key) => {
       if (!key) return;
@@ -1972,6 +2006,7 @@
           }
         }
         await sleep(30);
+        await humanPause("between_tokens");
       }
       for (let extra = 0; extra < 12; extra++) {
         const leftPool = getPoolBtns();
@@ -1979,6 +2014,7 @@
         await waitUntilUnlocked(600);
         await simulateClick(leftPool[0]);
         await sleep(65);
+        await humanPause("between_tokens");
       }
 
       const chkStart = Date.now();
@@ -1989,11 +2025,13 @@
       }
       if (!checkBtn || checkBtn.disabled) break;
 
+      await humanPause("before_next");
       const expectedTotalLen = prefixLen + totalSlots;
       const solvedNow = await runCheckAndObserve(checkBtn, expectedTotalLen, prefixLen);
       if (solvedNow) {
         return { success: true, message: `Auto-sequenced sentence in ${rounds} round(s)`, rounds };
       }
+      await humanPause("after_wrong");
     }
 
     const endSt = inspectState();

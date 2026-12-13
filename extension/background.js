@@ -1022,6 +1022,7 @@ function connectDaemon() {
           let stoppedAt;
           let needsAgent;
           let steps;
+          let humanize;
 
           let idx = 0;
           while (idx < req.commands.length) {
@@ -1073,6 +1074,7 @@ function connectDaemon() {
             if (segRes && segRes.data) lastData = segRes.data;
             if (segRes && segRes.stoppedAt) stoppedAt = segRes.stoppedAt;
             if (segRes && typeof segRes.needsAgent === "boolean") needsAgent = segRes.needsAgent;
+            if (segRes && segRes.humanize) humanize = segRes.humanize;
             if (segRes && Array.isArray(segRes.steps) && segRes.steps.length > 0) steps = segRes.steps;
             if (!segRes || !segRes.success) {
               allOk = false;
@@ -1095,6 +1097,7 @@ function connectDaemon() {
             error: allOk ? undefined : lastError,
             ...(stoppedAt ? { stoppedAt } : {}),
             ...(typeof needsAgent === "boolean" ? { needsAgent } : {}),
+            ...(humanize ? { humanize } : {}),
             ...(steps ? { steps } : {}),
             results: combinedResults,
             data: lastData

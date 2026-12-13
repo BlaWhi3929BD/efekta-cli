@@ -4347,3 +4347,278 @@ test("executeEssay reads .word-count-msg minimum (e.g. Write 150+ words) and sca
   assert.ok(res.wordCount >= 165, `expected >=165 words for 150+ requirement, got ${res.wordCount}`);
   assert.equal(submitted, true, "must click unlocked multi-stage-main-next-task-button");
 });
+
+test("autopilot --humanize supports fast/normal/slow levels, smooth scroll, char-by-char essay typing, natural video speed, >50% step skip, and 3x noise avatar unlock", async () => {
+  const h = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  const { parseHumanizeSpec } = h.win.__efekta;
+
+  assert.equal(parseHumanizeSpec("40 speak"), null);
+  assert.equal(parseHumanizeSpec("--humanize").level, "normal");
+  assert.equal(parseHumanizeSpec("--humanize=fast").level, "fast");
+  assert.equal(parseHumanizeSpec("40 speak --humanize slow").level, "slow");
+  assert.equal(parseHumanizeSpec("humanize:normal").videoRate, 1.25);
+  assert.equal(parseHumanizeSpec("humanize:slow").videoRate, 1.0);
+  assert.equal(parseHumanizeSpec("humanize:fast").videoRate, 1.5);
+
+  // Speed up timers cleanly in unit test while exercising 100% of humanized code paths
+  h.win.__efekta.state.humanizeTimeScale = 0.004;
+
+  // Scenario 1: Reading card (scrollable) -> Video stage (no instant seek to duration) -> Essay (char-by-char typing!)
+  let stage = 0;
+  let videoPlayedRate = 0;
+  let videoJumpedBeforePlay = false;
+  let essayInputEvents = 0;
+  let essaySubmitted = false;
+
+  const renderStage = () => {
+    h.doc.body.children = [];
+    h.doc.body.childNodes = [];
+    if (stage === 0) {
+      const panel = new h.FakeElement("div", {
+        className: "scrollable-panel",
+        scrollHeight: 800,
+        clientHeight: 300,
+        text: "This is a reading presentation card explaining paired comparatives in detail."
+      });
+      const nextBtn = new h.FakeElement("button", {
+        className: "next-task-button",
+        text: "Next",
+        disabled: true,
+        onclick() {
+          if (!this.disabled) {
+            stage = 1;
+            renderStage();
+          }
+        }
+      });
+      panel.addEventListener("scroll", () => {
+        if (panel.scrollTop >= 450) nextBtn.disabled = false;
+      });
+      h.doc.body.appendChild(panel);
+      h.doc.body.appendChild(nextBtn);
+    } else if (stage === 1) {
+      const vid = new h.FakeElement("video");
+      vid.duration = 20;
+      vid.currentTime = 0;
+      vid.paused = true;
+      vid.ended = false;
+      const nextBtn = new h.FakeElement("button", {
+        className: "next-task-button",
+        text: "Next",
+        disabled: true,
+        onclick() {
+          if (!this.disabled) {
+            stage = 2;
+            renderStage();
+          }
+        }
+      });
+      vid.play = () => {
+        if (vid.currentTime > 1) videoJumpedBeforePlay = true;
+        videoPlayedRate = vid.playbackRate;
+        vid.paused = false;
+        setTimeout(() => {
+          vid.currentTime = vid.duration;
+          vid.ended = true;
+          nextBtn.disabled = false;
+        }, 40);
+        return Promise.resolve();
+      };
+      h.doc.body.appendChild(vid);
+      h.doc.body.appendChild(nextBtn);
+    } else if (stage === 2) {
+      const wcWrap = new h.FakeElement("ef-writing-challenge-input");
+      const ta = new h.FakeElement("textarea", { className: "mat-mdc-input-element textarea" });
+      const nextBtn = new h.FakeElement("button", {
+        className: "multi-stage-main-next-task-button",
+        text: "Next",
+        disabled: true,
+        onclick() {
+          if (!this.disabled) {
+            essaySubmitted = true;
+            stage = 3;
+            renderStage();
+          }
+        }
+      });
+      ta.addEventListener("input", () => {
+        essayInputEvents++;
+        const wc = String(ta.value || "").trim().split(/\s+/).filter(Boolean).length;
+        if (wc >= 80) nextBtn.disabled = false;
+      });
+      wcWrap.appendChild(ta);
+      h.doc.body.appendChild(wcWrap);
+      h.doc.body.appendChild(nextBtn);
+    } else if (stage === 3) {
+      // >50% step-planner must STILL skip directly to Step summary under --humanize
+      const nav = new h.FakeElement("ef-activity-navigator");
+      nav.appendChild(new h.FakeElement("div", { className: "wp", text: "Activity 1 of 3, 100% complete" }));
+      nav.appendChild(new h.FakeElement("div", { className: "wp", text: "Activity 2 of 3, 100% complete" }));
+      nav.appendChild(new h.FakeElement("div", { className: "wp selected", text: "Activity 3 of 3, 0% complete" }));
+      nav.appendChild(
+        new h.FakeElement("div", {
+          className: "wp",
+          text: "Step summary",
+          onclick() {
+            stage = 4;
+            renderStage();
+          }
+        })
+      );
+      h.doc.body.appendChild(nav);
+      h.doc.body.appendChild(new h.FakeElement("button", { className: "option-button not-assessed", text: "Choice A" }));
+      h.doc.body.appendChild(new h.FakeElement("button", { className: "option-button not-assessed", text: "Choice B" }));
+    } else {
+      // Completed lesson overview (all steps completed)
+      h.doc.body.appendChild(new h.FakeElement("ef-lesson-overview-step", { className: "completed", text: "Step 1 completed" }));
+      h.doc.body.appendChild(new h.FakeElement("button", { className: "primary", text: "Return to unit overview" }));
+    }
+  };
+
+  renderStage();
+  const res = await h.dispatchCommand({ action: "autopilot", target: "20 --humanize=slow" });
+  assert.equal(res.success, true, `humanized autopilot failed: ${res.message || res.error}`);
+  assert.equal(res.humanize, "slow");
+  assert.equal(res.stoppedAt, "lesson_completed");
+  assert.equal(h.win.__efekta.state.humanize, null, "humanize state MUST be cleared in finally");
+  assert.equal(videoJumpedBeforePlay, false, "humanize must NEVER seek passive video straight to duration");
+  assert.equal(videoPlayedRate, 1.0, "slow humanize profile must play video at 1.0x");
+  assert.equal(essaySubmitted, true, "humanized essay must submit cleanly");
+  assert.ok(essayInputEvents > 80, `expected char-by-char typing (>80 input events), got ${essayInputEvents}`);
+  assert.ok(h.win.__efekta.state.humanizeStats.smoothScrolls >= 1, "expected smooth reading scroll");
+  assert.ok(h.win.__efekta.state.humanizeStats.pauses >= 3, "expected human pauses recorded");
+  assert.ok(
+    res.steps.some((s) => s.includes("step-planner: step already passable")),
+    ">50% step-planner skip must stay active under --humanize"
+  );
+
+  // Scenario 2: Avatar dialogue under --humanize keeps 3x noise unlock (0 TTS calls) AND uses 1.25x (not 4x) video speed
+  const hAv = loadContentHarness("https://lesson-player.study.better.efekta.com/?product=gap-b2s");
+  hAv.win.__efekta.state.humanizeTimeScale = 0.004;
+  let ttsCalls = 0;
+  let noisePrepared = 0;
+  let micClicks = 0;
+  let tapUnlocked = false;
+  let seenVideoRate = 0;
+
+  hAv.setRuntimeHook((msg) => {
+    if (msg && msg.type === "SYNTH_TTS_B64") {
+      ttsCalls++;
+      return { ok: true, b64: "AAAA" };
+    }
+    return undefined;
+  });
+
+  const host = new hAv.FakeElement("ef-stimulus-driven-tasks");
+  const avVid = new hAv.FakeElement("video");
+  avVid.duration = 25;
+  avVid.currentTime = 0;
+  avVid.paused = true;
+  avVid.ended = false;
+  let avDone = false;
+
+  const renderAvatarTurn = () => {
+    host.children = [];
+    host.childNodes = [];
+    host.appendChild(avVid);
+    if (avDone) {
+      hAv.doc.body.children = [];
+      hAv.doc.body.childNodes = [];
+      const sum = new hAv.FakeElement("ef-end-of-activity-summary", { text: "Correct answers: 1 / 1 Activity: Passed" });
+      sum.appendChild(new hAv.FakeElement("button", { text: "Next" }));
+      hAv.doc.body.appendChild(sum);
+      return;
+    }
+    const task = new hAv.FakeElement(tapUnlocked ? "ef-multiple-choice-tap-task" : "ef-multiple-choice-speech-task");
+    const nextBtn = new hAv.FakeElement("button", {
+      className: "next-task-button",
+      text: "Next",
+      disabled: true,
+      onclick() {
+        if (!this.disabled) {
+          avDone = true;
+          renderAvatarTurn();
+        }
+      }
+    });
+    const opt = new hAv.FakeElement(tapUnlocked ? "button" : "ef-multiple-choice-speech-task-response-option", {
+      className: tapUnlocked ? "option-button not-assessed" : "response-option",
+      text: "A: Sounds great!",
+      onclick() {
+        if (!tapUnlocked) return;
+        this.classList.add("correct");
+        nextBtn.disabled = false;
+      }
+    });
+    task.appendChild(opt);
+    if (!tapUnlocked) {
+      const ctrl = new hAv.FakeElement("div", { className: "speech-action-control" });
+      ctrl.appendChild(
+        new hAv.FakeElement("button", {
+          className: "audio-recorder-btn",
+          attrs: { "aria-label": "Start recording", "data-qa": "audio-record-or-play" },
+          onclick() {
+            micClicks++;
+            ctrl.classList.add("incorrect");
+            if (micClicks >= 3) {
+              tapUnlocked = true;
+              renderAvatarTurn();
+            }
+          }
+        })
+      );
+      task.appendChild(ctrl);
+    }
+    host.appendChild(task);
+    hAv.doc.body.children = [];
+    hAv.doc.body.childNodes = [];
+    hAv.doc.body.appendChild(host);
+    hAv.doc.body.appendChild(nextBtn);
+  };
+
+  avVid.play = () => {
+    seenVideoRate = avVid.playbackRate;
+    avVid.paused = false;
+    setTimeout(() => {
+      avVid.paused = true;
+      avVid.currentTime = 2;
+      renderAvatarTurn();
+    }, 30);
+    return Promise.resolve();
+  };
+
+  let avSession = null;
+  hAv.doc.addEventListener("efekta:in", (ev) => {
+    const req = JSON.parse(ev.detail);
+    let reply = { reqId: req.reqId, ok: true };
+    if (req.type === "prepareTone") {
+      noisePrepared++;
+      reply = { reqId: req.reqId, ok: true, source: "fallback-tone", durationMs: 250 };
+    } else if (req.type === "arm") {
+      avSession = null;
+      reply = { reqId: req.reqId, ok: true, id: 1 };
+    } else if (req.type === "click") {
+      const t = hAv.doc.querySelector(req.selector);
+      if (t) t.click();
+      avSession = { stoppedByPage: true, playEndedAt: Date.now() };
+      reply = { reqId: req.reqId, ok: true };
+    } else if (req.type === "status") {
+      reply = { reqId: req.reqId, ok: true, session: avSession };
+    } else if (req.type === "disarm") {
+      avSession = null;
+      reply = { reqId: req.reqId, ok: true };
+    }
+    hAv.doc.dispatchEvent({ type: "efekta:out", detail: JSON.stringify(reply) });
+  });
+
+  host.appendChild(avVid);
+  hAv.doc.body.appendChild(host);
+
+  const avRes = await hAv.dispatchCommand({ action: "autopilot", target: "8 --humanize" });
+  assert.equal(avRes.success, true, `humanized avatar dialogue failed: ${avRes.message || avRes.error}`);
+  assert.equal(avRes.humanize, "normal");
+  assert.equal(seenVideoRate, 1.25, "normal humanize must use 1.25x video speed instead of 4x");
+  assert.equal(ttsCalls, 0, "humanized avatar dialogue must keep 3x noise unlock without TTS");
+  assert.equal(micClicks, 3, "must run 3 noise bursts to unlock tap mode");
+  assert.ok(noisePrepared >= 3);
+});

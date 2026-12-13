@@ -24,7 +24,10 @@
     executeAutoNext,
     speakSinglePhrase,
     isCheckOrSubmitButton,
-    solveMultipleChoice
+    solveMultipleChoice,
+    getHumanizeConfig,
+    humanPause,
+    humanShuffle
   } = E;
 
   function analyzeStepActivities(st) {
@@ -393,10 +396,13 @@
       .map((o) => ({ o, s: scoreDialogueOption(o.text, scenario) }))
       .sort((a, b) => b.s - a.s)
       .map((x) => x.o);
-    const pool = candidates.length > 0 ? candidates : opts.filter((o) => !o.incorrect);
+    const basePool = candidates.length > 0 ? candidates : opts.filter((o) => !o.incorrect);
+    const pool = humanShuffle(basePool);
     if (pool.length === 0) {
       return { success: false, tapNotActive: false };
     }
+
+    await humanPause("pre_action", pool.map((o) => o.text).join(" "));
 
     let sawAnyGradingSignal = false;
     for (const opt of pool) {
@@ -483,6 +489,7 @@
         triedTapTexts.add(opt.text.toLowerCase());
         await sleep(240);
         await waitUntilUnlocked(1200);
+        await humanPause("after_wrong");
         continue;
       }
       const postSt = inspectState();
@@ -590,7 +597,8 @@
 
       // 2. If no response options are visible yet, ensure avatar video is playing (Firefox autoplay fix!) and wait briefly
       if (opts.length === 0) {
-        const targetVideoRate = videoRewinds > 0 ? 1.5 : 4;
+        const hCfg = getHumanizeConfig();
+        const targetVideoRate = hCfg ? hCfg.videoRate : videoRewinds > 0 ? 1.5 : 4;
         if (media.hasVideo && media.ended && emptyOptPolls >= 3) {
           const plan = analyzeStepActivities(st);
           if (plan && plan.items[0] && plan.items[0].pct >= 70) {
@@ -662,7 +670,7 @@
         const waitingForMedia = !!(media.isPlaying || (media.hasVideo && !media.ended));
         const inAvatar = isAvatarContext(st);
         const pollMs = waitingForMedia ? 200 : 350;
-        const maxEmptyPolls = waitingForMedia ? 220 : inAvatar ? 45 : 8;
+        const maxEmptyPolls = waitingForMedia ? (hCfg ? 450 : 220) : inAvatar ? 45 : 8;
         if (emptyOptPolls >= maxEmptyPolls) {
           return {
             success: false,
@@ -775,6 +783,11 @@
 
         triedSpeechTexts.add(choice.text.toLowerCase());
         turnSpeechAttempts++;
+        if (turnSpeechAttempts > 1) {
+          await humanPause("noise_retry");
+        } else {
+          await humanPause("pre_action", opts.map((o) => o.text).join(" "));
+        }
         const useNoiseBurst = fastNoiseUnlock || ttsFailureCount >= 2;
         const res = await speakSinglePhrase(choice.id, {
           allowFallbackTone: true,
@@ -880,7 +893,10 @@
       const after = inspectState();
       if (after.canProceed && !isCheckOrSubmitButton(after) && after.nextButtonId) {
         const b = resolveElement(after.nextButtonId);
-        if (b) await simulateClick(b);
+        if (b) {
+          await humanPause("before_next");
+          await simulateClick(b);
+        }
       }
       if (once) {
         return { success: true, message: `Answered turn ${turns.length}: "${choice.text}"`, turns };
@@ -1021,8 +1037,10 @@
       }
     }
 
+    await humanPause("pre_action", essayText.slice(0, 200));
     await simulateType(textarea, essayText);
     await sleep(350);
+    await humanPause("before_next");
 
     let submitted = false;
     const stAfter = inspectState();
