@@ -4622,3 +4622,60 @@ test("autopilot --humanize supports fast/normal/slow levels, smooth scroll, char
   assert.equal(micClicks, 3, "must run 3 noise bursts to unlock tap mode");
   assert.ok(noisePrepared >= 3);
 });
+
+test("scripts/build.js packages chrome and firefox targets cleanly without tests or scripts", () => {
+  const os = require("node:os");
+  const { execFileSync } = require("node:child_process");
+  const buildScript = path.join(EXT_DIR, "scripts", "build.js");
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "efekta-ext-build-"));
+  try {
+    const chromeOut = path.join(tmpRoot, "chrome");
+    const firefoxOut = path.join(tmpRoot, "firefox");
+
+    execFileSync(process.execPath, [buildScript, "--target", "chrome", "--version", "v1.2.3", "--out", chromeOut]);
+    const chromeManifest = JSON.parse(fs.readFileSync(path.join(chromeOut, "manifest.json"), "utf8"));
+    assert.equal(chromeManifest.version, "1.2.3");
+    assert.deepEqual(chromeManifest.background, { service_worker: "background.js" });
+    assert.equal("browser_specific_settings" in chromeManifest, false);
+    assert.equal(fs.existsSync(path.join(chromeOut, "tests")), false);
+    assert.equal(fs.existsSync(path.join(chromeOut, "scripts")), false);
+    for (const rel of [
+      "background.js",
+      "content.js",
+      "injected.js",
+      "popup.html",
+      "popup.js",
+      ...CONTENT_SCRIPT_LIST.filter((f) => f !== "content.js"),
+      "icons/icon16.png",
+      "icons/icon48.png",
+      "icons/icon128.png"
+    ]) {
+      assert.equal(fs.existsSync(path.join(chromeOut, rel)), true, `missing ${rel} in chrome build`);
+    }
+
+    execFileSync(process.execPath, [buildScript, "--target", "firefox", "--version", "1.2.3", "--out", firefoxOut]);
+    const ffManifest = JSON.parse(fs.readFileSync(path.join(firefoxOut, "manifest.json"), "utf8"));
+    assert.equal(ffManifest.version, "1.2.3");
+    assert.deepEqual(ffManifest.background, { scripts: ["background.js"] });
+    assert.equal(ffManifest.browser_specific_settings.gecko.strict_min_version, "140.0");
+    assert.deepEqual(ffManifest.browser_specific_settings.gecko.data_collection_permissions, {
+      required: ["none"]
+    });
+    assert.equal(fs.existsSync(path.join(firefoxOut, "tests")), false);
+    assert.equal(fs.existsSync(path.join(firefoxOut, "scripts")), false);
+    assert.equal(fs.existsSync(path.join(firefoxOut, "icons", "icon128.png")), true);
+
+    assert.throws(() => {
+      execFileSync(process.execPath, [buildScript, "--target", "chrome", "--out", path.join(EXT_DIR, "bad-out")], {
+        stdio: "pipe"
+      });
+    }, "must refuse writing output inside extension/ source directory");
+    assert.throws(() => {
+      execFileSync(process.execPath, [buildScript, "--target", "chrome", "--version", "1.2.x", "--out", path.join(tmpRoot, "bad-ver")], {
+        stdio: "pipe"
+      });
+    }, "must reject invalid version string");
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

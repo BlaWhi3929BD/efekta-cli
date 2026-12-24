@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Efekta AI Bridge",
-  "version": "3.0.0",
+  "version": "1.0.0",
   "description": "High-speed cross-browser automation bridge & Voice Engine connecting learn.better.efekta.com to efekta-cli & MCP for AI agents.",
   "permissions": [
     "tabs",
@@ -17,7 +17,12 @@
     "http://127.0.0.1:8765/*"
   ],
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'self' ws://127.0.0.1:8765 http://127.0.0.1:8765 https://*"
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' ws://127.0.0.1:8765 http://127.0.0.1:8765 https://*.efekta.com https://*.ef.com https://*.efcdn.com"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
   },
   "background": {
     "scripts": ["background.js"],
@@ -73,7 +78,11 @@
   ],
   "action": {
     "default_title": "Efekta AI Bridge",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    }
   },
   "browser_specific_settings": {
     "gecko": {

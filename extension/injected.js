@@ -18,7 +18,7 @@
   if (window.__efekta_injected_loaded) return;
   window.__efekta_injected_loaded = true;
 
-  const VERSION = "3.0.0";
+  const VERSION = "1.0.0";
   const EVT_IN = "efekta:in";
   const EVT_OUT = "efekta:out";
   const MAX_CLIP_BYTES = 8 * 1024 * 1024;

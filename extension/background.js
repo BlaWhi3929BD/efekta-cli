@@ -1,4 +1,4 @@
-// Efekta Bridge - Service Worker / Background Script (v3.0)
+// Efekta Bridge - Service Worker / Background Script (v1.0)
 const DAEMON_WS_URL = "ws://127.0.0.1:8765/ws";
 const DAEMON_TTS_URL = "http://127.0.0.1:8765/api/tts";
 

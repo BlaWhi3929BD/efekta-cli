@@ -64,15 +64,28 @@
     button:hover {
       background: #334155;
     }
+    .tip {
+      font-size: 11px;
+      color: #fcd34d;
+      background: #1e293b;
+      border: 1px solid #475569;
+      border-radius: 6px;
+      padding: 6px 8px;
+      margin-bottom: 10px;
+      line-height: 1.4;
+    }
   </style>
 </head>
 <body>
-  <h3><span class="badge" id="indicator"></span> Efekta AI Bridge v3.0</h3>
+  <h3><span class="badge" id="indicator"></span> Efekta AI Bridge <span id="ext-version"></span></h3>
   <div class="status-box">
     Daemon WS: <b id="daemon-status">Checking...</b><br>
     Efekta Tab: <b id="tab-status">Checking...</b><br>
     Port: <span class="code">127.0.0.1:8765</span><br>
-    Voice Engine v3: <span style="color: #38bdf8;">One-Shot Ready</span>
+    Voice Engine: <span style="color: #38bdf8;">One-Shot Ready</span>
+  </div>
+  <div id="doctor-tip" class="tip" hidden>
+    Daemon disconnected? Run <span class="code">efekta doctor</span>
   </div>
   <button id="reconnect-btn">Reconnect to Daemon</button>
   <div style="font-size: 11px; color: #94a3b8;">

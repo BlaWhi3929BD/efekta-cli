@@ -1,4 +1,4 @@
-// Efekta Bridge - Content Script Entrypoint & Command Router (Turbo Engine v3.0 + Voice Engine v3.0)
+// Efekta Bridge - Content Script Entrypoint & Command Router (Turbo Engine + Voice Engine)
 (function () {
   if (window.__efekta_content_active_instance) return;
   const E = window.__efekta;

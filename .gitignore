@@ -7,4 +7,5 @@ dist/
 *.test
 *.out
 *.png
+!extension/icons/*.png
 .DS_Store

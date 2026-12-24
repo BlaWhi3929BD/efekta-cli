@@ -1,14 +1,28 @@
 // Efekta AI Bridge - Popup UI Script
+function getExtensionVersion() {
+  try {
+    if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.getManifest === "function") {
+      const manifest = chrome.runtime.getManifest();
+      if (manifest && manifest.version) {
+        return String(manifest.version).replace(/^v/i, "");
+      }
+    }
+  } catch (_) {}
+  return "1.0.0";
+}
+
 function renderStatus(res) {
   const indicator = document.getElementById("indicator");
   const daemonEl = document.getElementById("daemon-status");
   const tabEl = document.getElementById("tab-status");
+  const doctorTip = document.getElementById("doctor-tip");
 
   if (!res) {
     indicator.className = "badge err";
     daemonEl.textContent = "Disconnected";
     daemonEl.style.color = "#ef4444";
     tabEl.textContent = "Unknown";
+    if (doctorTip) doctorTip.hidden = false;
     return;
   }
 
@@ -18,6 +32,9 @@ function renderStatus(res) {
   } else {
     daemonEl.textContent = "Waiting for CLI...";
     daemonEl.style.color = "#eab308";
+  }
+  if (doctorTip) {
+    doctorTip.hidden = !!res.wsConnected;
   }
 
   if (res.hasEfektaTab) {
@@ -53,5 +70,10 @@ reconnectBtn.addEventListener("click", () => {
     renderStatus(res);
   });
 });
+
+const extVersionEl = document.getElementById("ext-version");
+if (extVersionEl) {
+  extVersionEl.textContent = `v${getExtensionVersion()}`;
+}
 
 refresh();
