@@ -14,7 +14,7 @@ Cross-browser CLI and Model Context Protocol (MCP) server to automate English le
 
 ### Step 1: Install `efekta`
 
-Requires **Go 1.23+** to build from source. Automated pre-built binaries and `SHA256SUMS` are configured in [`.github/workflows/release.yml`](.github/workflows/release.yml) and will appear under GitHub Releases once a `v*` tag is published; no release tag is published yet.
+Requires **Go 1.23+** to build from source (single external dependency: `github.com/gorilla/websocket v1.5.3`). Target release series: `v1.0.0-rc.1`. Automated binaries, `SHA256SUMS`, and Chrome/Firefox extension ZIPs (`efekta-extension-chrome-<ver>.zip`, `efekta-extension-firefox-<ver>.zip`) are configured in [`.github/workflows/release.yml`](.github/workflows/release.yml) and appear under GitHub Releases once a `v*` tag is pushed; no release tag is published yet.
 
 #### Windows (PowerShell)
 ```powershell
@@ -22,7 +22,7 @@ git clone https://github.com/BlaWhi3929BD/efekta-cli.git
 cd efekta-cli
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
-*If Go is not installed yet: `winget install GoLang.Go`, then restart PowerShell so `PATH` updates and re-run the installer.*
+*If Go is not installed yet: `winget install GoLang.Go`, restart PowerShell so `PATH` updates, and re-run the installer.*
 
 #### macOS (Apple Silicon & Intel)
 ```bash
@@ -30,7 +30,7 @@ git clone https://github.com/BlaWhi3929BD/efekta-cli.git
 cd efekta-cli
 bash install.sh
 ```
-*If Go is not installed yet: `brew install go`.*
+*If Go is not installed yet: `brew install go`. Pass `--no-modify-path` to skip editing shell rc files, or set `VERSION=<ver>` to embed a version.*
 
 #### Linux (Arch, Ubuntu, Debian, Fedora, openSUSE, etc.)
 ```bash
@@ -38,11 +38,11 @@ git clone https://github.com/BlaWhi3929BD/efekta-cli.git
 cd efekta-cli
 bash install.sh
 ```
-*Or build and install via `make`:* `make install` *(copies the static binary to `~/.local/bin/efekta`).*
+*Options: `bash install.sh --no-modify-path` (optional `VERSION` env var), or install via `make install` to `~/.local/bin/efekta`.*
 
 ### Step 2: Load the Browser Extension (2 minutes)
 
-Works natively in **Chrome, Edge, Brave, Opera, Vivaldi, Firefox 140+, and Zen Browser** (zero build step, modular MV3 extension):
+Works natively in **Chrome, Edge, Brave, Opera, Vivaldi, Firefox 140+, and Zen Browser** (zero-build modular MV3 extension with icons and a popup showing the live version plus an `efekta doctor` tip):
 
 1. Open the extensions page in your browser:
    - **Chrome, Brave, Opera, Vivaldi:** `chrome://extensions`
@@ -58,14 +58,14 @@ Works natively in **Chrome, Edge, Brave, Opera, Vivaldi, Firefox 140+, and Zen B
 1. Open [learn.better.efekta.com](https://learn.better.efekta.com) and sign in.
 2. In your terminal:
 ```bash
-# Check connection and inspect the current screen
-efekta status
+# Verify daemon, token, extension link, and browser tab
+efekta doctor --json
+
+# Inspect the current screen in compact JSON
+efekta status --json -c
 
 # Run full autonomous autopilot (cards, videos, exercises, dialogues & essays)
 efekta auto
-
-# Find and launch the next incomplete lesson automatically
-efekta lesson next
 ```
 
 The local background daemon on `127.0.0.1:8765` starts automatically on demand.
@@ -85,10 +85,26 @@ The local background daemon on `127.0.0.1:8765` starts automatically on demand.
 | Run a specific regular-lesson solver (`auto\|choice\|gaps\|sort\|pair\|order\|sentence\|speak`) | `efekta solve auto` |
 | Complete an AI video avatar roleplay | `efekta dialogue` |
 | Auto-write and submit a formal email/essay (120+ words, dynamic recipient) | `efekta essay` |
+| Run environment & connectivity diagnostics | `efekta doctor [--json]` |
+| Configure MCP clients (`auto`, `claude-desktop`, `claude-code`, `codex`, `cursor`, `windsurf`, `vscode`, `gemini-cli`, `zed`, `opencode`, `antigravity`) | `efekta setup auto [--dry-run]` |
+| Print the embedded agent skill guide (`guide` alias) | `efekta skill` / `efekta guide` |
+| Print CLI/daemon build version | `efekta version [--json]` |
+| Generate shell completions (`bash`, `zsh`, `fish`, `powershell`) | `efekta completion fish` |
 | Check daemon and browser connection status | `efekta daemon status` |
 | Capture a lossless PNG screenshot of the lesson tab | `efekta screen -o screenshot.png` |
 
-> **CLI flags:** Pass `--json -c` (`--compact`) for compact machine-readable JSON that omits raw coordinate dumps and keeps AI-agent payloads small. Pass `--humanize[=fast|normal|slow]` with `auto` for realistic reading, typing, click, and video pacing. Pass `--` to stop flag parsing when typing flag-like text (e.g., `efekta type input-1 -- -c`).
+> **CLI flags:** Pass `--json -c` (`--compact`) for compact machine-readable JSON that strips raw coordinate dumps. Pass `--humanize[=fast|normal|slow]` with `auto` for realistic pacing. Pass `--` to stop flag parsing when typing flag-like text (e.g., `efekta type input-1 -- -c`).
+
+## Measured Payload Benchmark (`make bench`)
+
+Measured by `node scripts/bench_tokens.js` (`make bench`). Estimator: `Math.ceil(utf8Bytes / 4)`. Recursive strip of `"elements"` (matches `pkg/protocol.CompactResponse`).
+
+| Screen Fixture | Full Payload | Compact (`--json -c`) | Byte Reduction | Token Reduction |
+| :--- | :--- | :--- | :--- | :--- |
+| `multiple_choice` (16 els) | `4,367 B` (~1,092 tok) | `1,444 B` (~361 tok) | `-66.9%` | `-66.9%` |
+| `selection_gaps` (22 els) | `5,066 B` (~1,267 tok) | `1,221 B` (~306 tok) | `-75.9%` | `-75.8%` |
+| `fill_in_the_blanks` (20 els) | `4,631 B` (~1,158 tok) | `1,248 B` (~312 tok) | `-73.1%` | `-73.1%` |
+| **TOTAL (58 els)** | **`14,064 B` (~3,517 tok)** | **`3,913 B` (~979 tok)** | **`-72.2%`** | **`-72.2%`** |
 
 ## Architecture
 
@@ -103,19 +119,23 @@ The local background daemon on `127.0.0.1:8765` starts automatically on demand.
 
 ```text
 efekta-cli/
-├── cmd/efekta/           # Cross-platform CLI (Linux, macOS, Windows) & auto-daemon launcher
+├── cmd/efekta/           # CLI (doctor, setup, skill, version, completion) & daemon launcher
 ├── pkg/
-│   ├── daemon/           # Local HTTP/WebSocket bridge (127.0.0.1:8765) & IPv4/gTTS audio proxy
-│   ├── mcp/              # Native Model Context Protocol (MCP) JSON-RPC 2.0 stdio server
-│   └── protocol/         # Shared command/response schema & quote-aware batch parser
+│   ├── daemon/           # Loopback HTTP/WS bridge (127.0.0.1:8765) & SSRF-hardened TTS proxy
+│   ├── mcp/              # Zero-dep MCP JSON-RPC 2.0 stdio server (18 annotated tools)
+│   ├── protocol/         # Shared schema, CompactResponse & quote-aware batch parser
+│   └── version/          # Build version metadata injected via ldflags
+├── skills/               # Embedded SKILL.md (skills/embed.go -> efekta skill / guide)
+├── scripts/              # bench_tokens.js (compact vs. full JSON benchmark)
 └── extension/            # Zero-build modular MV3 extension (Chrome/Edge/Brave/Firefox 140+/Zen)
-    ├── manifest.json     # MV3 manifest
+    ├── manifest.json     # Tightened MV3 manifest (object-src 'none', scoped connect-src)
     ├── background.js     # Cross-frame router, MV3 keepalive & audio fetch proxy
-    ├── injected.js       # MAIN-world Voice Engine v3 (one-shot Web Audio mic injector)
+    ├── injected.js       # MAIN-world Voice Engine (one-shot Web Audio mic injector)
     ├── content.js        # Serialized command router & batch execution entrypoint
-    └── content/          # Isolated-world modules:
-                          #   core.js, dom.js, inspector.js, actions.js, voice.js,
-                          #   solvers.js, dialogue.js, autopilot.js, lesson.js
+    ├── icons/            # icon16.png, icon48.png, icon128.png
+    ├── scripts/build.js  # Packager for Chrome & Firefox extension ZIPs
+    ├── tests/            # 53 JS unit tests (extension.test.js)
+    └── content/          # core, dom, inspector, actions, voice, solvers, dialogue, autopilot, lesson
 ```
 
 </details>
@@ -123,13 +143,13 @@ efekta-cli/
 ## Progress Test Safeguard, Step Planner & Security
 
 - **Cross-frame Progress Test protection ("Take the final test"):** Every question on the Progress Test is an unrepeatable formal assessment (minimum 70% required). The extension propagates the top-level tab URL across cross-origin player iframes, labels Progress Tests as `exerciseType: "progress_test_choice"`, and blocks `auto`, all `solve *` strategies, `skip`, and `sequence auto`, requiring deliberate answers via `efekta batch "pick opt-X; next"`.
-- **Smart `> 50%` Step Activity Planner (regular lessons):** Tracks `act-1..act-N` completion pills. Once `> 50%` of activities reach `100%`, `auto` jumps straight to `Step summary`; if `"Step not passed"` appears, it returns to incomplete activities or speaks drills via Voice Engine v3 when needed for the threshold.
+- **Smart `> 50%` Step Activity Planner (regular lessons):** Tracks `act-1..act-N` completion pills. Once `> 50%` of activities reach `100%`, `auto` jumps straight to `Step summary`; if `"Step not passed"` appears, it returns to incomplete activities or speaks drills via the built-in Voice Engine when needed for the threshold.
 - **Auth & anti-bot isolation:** `catalyst-enter`, Cloudflare Turnstile, reCAPTCHA, and hCaptcha frames are excluded from script injection and reported as `human_verification_required`. JWT/token query parameters are automatically redacted.
-- **Hardened local bridge:** The Go daemon listens strictly on `127.0.0.1:8765`, validates `Host` (DNS rebinding), `Origin` / `Sec-Fetch-Site` / `X-Efekta-Client` (CSRF), pins public IPv4/IPv6 addresses against SSRF (including NAT64, 6to4, Teredo, CGNAT, and redirect hops), and enforces bounded TTS/cache memory limits.
+- **Hardened local bridge:** Listens strictly on `127.0.0.1:8765` (overridable via `EFEKTA_PORT` in `1024..65535`; note the MV3 extension connects to `8765`). Generates a 32-byte random `X-Efekta-Token` (`0600` on Unix; path overridable via `EFEKTA_TOKEN_PATH`) required on `POST /api/exec` and non-extension `/ws` (`Origin == ""`). Validates `Host`, `Origin`, `Sec-Fetch-Site`, and `X-Efekta-Client`; pins public IPv4/IPv6 addresses against SSRF; bounds TTS cache/concurrency limits; and tightens extension CSP (`object-src 'none'`, scoped `connect-src`).
 
 ## MCP Integration for AI Agents
 
-`efekta` includes a native **Model Context Protocol (MCP)** stdio server for **Claude Desktop, Cursor, Windsurf, Antigravity**, and other MCP clients:
+Run `efekta setup auto` (or target a specific client with `--dry-run` to preview), or add the stdio server manually for **Claude Desktop, Cursor, Windsurf, Antigravity**, and other MCP clients:
 
 ```json
 {
@@ -141,7 +161,7 @@ efekta-cli/
   }
 }
 ```
-> **Windows note:** If your MCP client was already running during `install.ps1`, restart it completely so it picks up `PATH`, or set `"command"` to `"C:\\Users\\<YourName>\\.local\\bin\\efekta.exe"`.
+> **Protocol & annotations:** Zero-dependency JSON-RPC 2.0 over stdio supporting versions `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`, with `serverInfo.version` from `pkg/version`. Tools carry `readOnlyHint`, `destructiveHint`, and `openWorldHint` (`readOnlyHint: true` on `efekta_status`, `efekta_eval`, `efekta_screenshot`, `efekta_wait`; `destructiveHint: true` on `efekta_essay`). On Windows, restart the MCP client after `install.ps1` or set `"command"` to `"C:\\Users\\<YourName>\\.local\\bin\\efekta.exe"`.
 
 <details>
 <summary>All 18 MCP tools (<code>efekta_*</code>)</summary>
@@ -149,23 +169,23 @@ efekta-cli/
 | MCP Tool | Description |
 | :--- | :--- |
 | `efekta_autopilot` | Full autonomous progression across reading/video cards, `> 50%` Step Planner, drills, dialogues, essays, and regular-lesson solvers |
-| `efekta_status` | Inspect `exerciseType` (`course_overview`, `lesson_completed`, etc.), `agentHint`, `prompt`, `[input-N]`/`[slot-N]`, `video`, `activities`, `canProceed` |
+| `efekta_status` | Read-only inspection of `exerciseType`, `agentHint`, `prompt`, `[input-N]`/`[slot-N]`, `video`, `activities`, `canProceed` |
 | `efekta_next` | Fast-forward consecutive passive/video/reading/summary screens until the next interactive exercise |
 | `efekta_batch` | Execute chained commands in one roundtrip (supports cross-frame `lesson ...; auto`, `wait 2s`, `eval`; fails fast on typos; forwards `stoppedAt`/`needsAgent`/`steps`) |
 | `efekta_lesson` | Select, list, or start lessons and the final progress test (`target: "next" \| "list" \| "U1L1" \| "TEST" \| "resume" \| "close"`) |
 | `efekta_dialogue` | Complete multi-turn AI avatar roleplays end to end (speech and tap turns) |
-| `efekta_essay` | Auto-write and submit a 120+ word formal email/essay (dynamic recipient) and pass self-evaluation |
+| `efekta_essay` | Auto-write and submit a 120+ word formal email/essay (dynamic recipient; `destructiveHint: true`) |
 | `efekta_sequence` | Order tokens in tap-sequencing tasks (`tokens: "auto"` or sentence text) and wait for `Check` feedback |
 | `efekta_solve` | Smart regular-lesson solvers: `auto`, `choice`, `gaps`, `sort`, `pair`, `order`, `sentence`, `speak` (blocked on Progress Tests; returns full `PageState`) |
 | `efekta_click` | Click element by virtual ID (`opt-1`, `next-1`), CSS selector, text, or coordinates |
 | `efekta_drag` | Drag word/card (`item-N`) to target slot/column (`slot-N`) |
 | `efekta_type` | Type text into a blank input (`input-N`) |
-| `efekta_wait` | Wait for `'video-end'`, `'next'`, `'unlocked'`, or duration (`'350'`, `'1500ms'`, `'2s'`) |
-| `efekta_eval` | Query visible/shadow DOM elements by CSS selector |
-| `efekta_speak` | Speak target phrase(s) via Voice Engine v3 without touching the OS microphone |
+| `efekta_wait` | Read-only wait for `'video-end'`, `'next'`, `'unlocked'`, or duration (`'350'`, `'1500ms'`, `'2s'`) |
+| `efekta_eval` | Read-only query of visible/shadow DOM elements by CSS selector |
+| `efekta_speak` | Speak target phrase(s) via the built-in Voice Engine without touching the OS microphone |
 | `efekta_scroll` | Scroll page and inner lesson containers |
 | `efekta_press` | Press special keyboard keys (`Enter`, `Escape`, `Tab`, `Space`, arrows) |
-| `efekta_screenshot` | Capture a lossless `.png` screenshot of the Efekta tab |
+| `efekta_screenshot` | Read-only capture of a lossless `.png` screenshot of the Efekta tab |
 
 </details>
 
@@ -195,7 +215,7 @@ Always pass `--json -c` in CLI mode (MCP tools default to `compact: true`) and r
 
 </details>
 
-Agent docs: [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md) · [AGENTS.md](AGENTS.md) · [CLAUDE.md](CLAUDE.md) · [skills/efekta-automation/SKILL.md](skills/efekta-automation/SKILL.md)
+Agent docs: [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md) · [AGENTS.md](AGENTS.md) · [CLAUDE.md](CLAUDE.md) · [skills/efekta-automation/SKILL.md](skills/efekta-automation/SKILL.md) · [llms.txt](llms.txt)
 
 ## FAQ & Troubleshooting
 
@@ -211,7 +231,7 @@ Your current shell has not loaded `~/.local/bin` into `PATH` yet.
 <details>
 <summary><b>2. "Browser extension: NOT CONNECTED"</b></summary>
 
-Verify that:
+Run `efekta doctor --json` and verify that:
 1. The extension is loaded and enabled in `chrome://extensions`, `edge://extensions`, or `about:debugging`.
 2. You have a tab open at `https://learn.better.efekta.com`.
 3. Clicking the **Efekta AI Bridge** toolbar icon shows a green indicator (or click **Reconnect to Daemon**).
@@ -226,7 +246,7 @@ No. Any `efekta` command (including `efekta mcp`) auto-starts the background dae
 <details>
 <summary><b>4. Does it touch my real microphone?</b></summary>
 
-No. Voice Engine v3 is one-shot armed exclusively during `speak`/`dialogue` commands and injects clean single-path Web Audio directly inside the tab. Your physical microphone stays untouched at all other times.
+No. The built-in Voice Engine is one-shot armed exclusively during `speak`/`dialogue` commands and injects clean single-path Web Audio directly inside the tab. Your physical microphone stays untouched at all other times.
 </details>
 
 <details>
@@ -236,32 +256,37 @@ Yes. If Chrome, Edge, Firefox, or Zen are open simultaneously, the daemon routes
 </details>
 
 <details>
-<summary><b>6. Port 8765 conflict, daemon logs & Windows quoting</b></summary>
+<summary><b>6. Port 8765 conflict, custom port/token, logs & Windows quoting</b></summary>
 
 - **Daemon log paths:** `~/.cache/efekta/daemon.log` (Linux), `~/Library/Caches/efekta/daemon.log` (macOS), `%LOCALAPPDATA%\efekta\daemon.log` (Windows).
-- **Port `8765` conflict (Windows Hyper-V/WSL2):** stop stale instances with `efekta daemon stop` and inspect the daemon log if another local service occupies `127.0.0.1:8765`.
+- **Port `8765` conflict:** stop stale instances with `efekta daemon stop`, inspect the daemon log, or run the daemon on another port via `EFEKTA_PORT` (`1024..65535`; note the MV3 extension connects to `8765` by default). Use `EFEKTA_TOKEN_PATH` to override the `session.token` location.
 - **Quoting in Windows `cmd.exe` vs PowerShell:** `cmd.exe` does not strip single quotes `'...'`; prefer double quotes such as `efekta batch "pick opt-1; next"`.
 </details>
 
 ## Building From Source & Testing
 
-Requirements: **Go 1.23+** and **Node.js 20+** (for extension syntax checks and JS unit tests).
+Requirements: **Go 1.23+** and **Node.js 20+** (for extension syntax checks, 53 JS tests, packaging, and benchmark).
 
 ```bash
 git clone https://github.com/BlaWhi3929BD/efekta-cli.git
 cd efekta-cli
 
-# Run JS extension unit tests, manifest/syntax checks, go vet & go test -race
+# Manifest validation, node -c syntax checks, 53 JS tests, go vet & go test -race
 make test
+
+# Measure compact vs. full JSON payload size
+make bench
 
 # Build static binary (./bin/efekta) & install (~/.local/bin/efekta)
 make build
 make install
 
-# Build cross-platform static release binaries (./dist/: Linux, macOS, Windows)
+# Build cross-platform binaries (./dist/: Linux, macOS, Windows) & extension ZIPs
 make release
+node extension/scripts/build.js --target chrome --version 1.0.0
+node extension/scripts/build.js --target firefox --version 1.0.0
 ```
 
-## License
+## Contributing, Security & License
 
-MIT License. See [LICENSE](LICENSE) for details.
+[CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md) · [llms.txt](llms.txt) · [LICENSE](LICENSE) (MIT)

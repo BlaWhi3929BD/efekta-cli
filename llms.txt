@@ -1,0 +1,58 @@
+# efekta-cli
+
+> Cross-browser CLI, local loopback bridge daemon, and zero-dependency MCP stdio server for automating English lessons on learn.better.efekta.com. Current release target: v1.0.0-rc.1.
+
+## Install & Run
+
+- Build/install from source (Go 1.23+, only dependency `github.com/gorilla/websocket v1.5.3`): `bash install.sh [--no-modify-path]` (optional `VERSION` env var), `.\install.ps1` on Windows, or `make install` (`~/.local/bin/efekta`).
+- Browser extension (`extension/`): MV3, zero build step, Chrome / Edge / Brave / Opera / Vivaldi / Firefox 140+ / Zen. Packaging helper: `extension/scripts/build.js` (`efekta-extension-chrome-<ver>.zip`, `efekta-extension-firefox-<ver>.zip`).
+- Verify setup: `efekta version --json`, `efekta doctor --json`, `efekta status --json -c`.
+- Configure MCP client: `efekta setup auto` (supports `claude-desktop`, `claude-code`, `codex`, `cursor`, `windsurf`, `vscode`, `gemini-cli`, `zed`, `opencode`, `antigravity`; `--dry-run` previews changes).
+- Print embedded agent skill: `efekta skill` (alias `efekta guide`).
+- Shell completions: `efekta completion bash|zsh|fish|powershell`.
+
+## Core Agent Loop
+
+- Always pass `--json -c` (compact mode) to strip raw `elements` arrays and keep `data.agentHint` small.
+- Let autopilot run first on regular lessons: `efekta auto --json -c` (optional `--humanize[=fast|normal|slow]`).
+- Chain manual actions with `; next` or `; auto`: `efekta batch "lesson U2L1; auto" --json -c`.
+- Skip optional pronunciation drills in one call: `efekta skip --json -c`.
+- Regular-lesson solvers: `efekta solve auto|choice|gaps|sort|pair|order|sentence|speak --json -c`.
+- Avatar dialogues and writing tasks: `efekta batch "dialogue; next" --json -c`, `efekta batch "essay; next" --json -c`.
+- Lesson navigation: `efekta lesson next|list|U2L1|TEST|resume|close --json -c`.
+
+## MCP Server (`efekta mcp`)
+
+- JSON-RPC 2.0 over stdio, protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, `serverInfo.version` from `pkg/version`.
+- 18 tools with `readOnlyHint`, `destructiveHint`, `openWorldHint` annotations:
+  - Read-only: `efekta_status`, `efekta_eval`, `efekta_screenshot`, `efekta_wait`.
+  - Destructive: `efekta_essay`.
+  - Automation & interaction: `efekta_autopilot`, `efekta_next`, `efekta_batch`, `efekta_lesson`, `efekta_dialogue`, `efekta_sequence`, `efekta_solve`, `efekta_click`, `efekta_drag`, `efekta_type`, `efekta_speak`, `efekta_scroll`, `efekta_press`.
+
+## Security & Safety Invariants
+
+- Progress Test guard: `progress_test_choice` is detected across frames and blocks `auto`, all `solve *`, `skip`, and `sequence auto`. Analyze grammatically and submit explicitly via `efekta batch "pick opt-X; next" --json -c`.
+- Auth & anti-bot isolation: `catalyst-enter`, Cloudflare Turnstile, reCAPTCHA, and hCaptcha are never injected or bypassed; stop immediately on `human_verification_required`.
+- Local daemon: binds to `127.0.0.1:8765` (`EFEKTA_PORT` in `1024..65535`; MV3 extension connects to `8765`), requires 32-byte `X-Efekta-Token` (`0600` file, `EFEKTA_TOKEN_PATH`) on `POST /api/exec` and non-extension `/ws`, checks `Host`/`Origin`/`Sec-Fetch-Site`/`X-Efekta-Client`, pins public IPs on the audio/TTS proxy against SSRF, and redacts JWT/token URLs.
+- Extension CSP: `script-src 'self'; object-src 'none'; connect-src` scoped to localhost bridge and Efekta/EF domains.
+
+## Measured Compact JSON Benchmark (`make bench`)
+
+Estimator: `Math.ceil(utf8Bytes / 4)` | Strips `"elements"` recursively (`pkg/protocol.CompactResponse`).
+
+- `multiple_choice` (16 els): 4,367 B (~1,092 tok) -> 1,444 B (~361 tok), `-66.9%` bytes / `-66.9%` tok
+- `selection_gaps` (22 els): 5,066 B (~1,267 tok) -> 1,221 B (~306 tok), `-75.9%` bytes / `-75.8%` tok
+- `fill_in_the_blanks` (20 els): 4,631 B (~1,158 tok) -> 1,248 B (~312 tok), `-73.1%` bytes / `-73.1%` tok
+- `TOTAL` (58 els): 14,064 B (~3,517 tok) -> 3,913 B (~979 tok), `-72.2%` bytes / `-72.2%` tok
+
+## Repository Layout & Key Docs
+
+- `cmd/efekta/` — CLI entrypoint, `doctor`, `setup`, `skill`/`guide`, `version`, `completion`, daemon launcher.
+- `pkg/daemon/` — Local HTTP/WebSocket bridge and SSRF-hardened audio/TTS proxy.
+- `pkg/mcp/` — Zero-dependency MCP stdio server.
+- `pkg/protocol/` — Shared command/response schema, `CompactResponse`, quote-aware batch parser.
+- `pkg/version/` — Build version metadata.
+- `extension/` — MV3 extension (`manifest.json`, `background.js`, `content.js`, `injected.js`, `content/*.js`, `icons/`, `scripts/build.js`, `tests/extension.test.js` with 53 tests).
+- `skills/efekta-automation/SKILL.md` — Embedded agent skill (`skills/embed.go`).
+- `scripts/bench_tokens.js` — Compact-vs-full JSON token benchmark.
+- Docs: `README.md`, `README-RU.md`, `AGENTS.md`, `CLAUDE.md`, `docs/AGENT_GUIDE.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`.

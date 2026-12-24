@@ -1,0 +1,74 @@
+name: Bug report
+description: Report a bug in efekta-cli, the local daemon, MCP server, or MV3 browser extension.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug!
+        **Security notice:** Do **NOT** paste email addresses, cookies, JWTs, auth URLs, or the contents of `session.token`.
+        For security vulnerabilities, report privately via GitHub Security Advisories (see `SECURITY.md`).
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug, the command or MCP tool you ran, and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact CLI commands, lesson stage/type (e.g. `selection_gaps`, `video_stage`), and browser state.
+      placeholder: |
+        1. Open ...
+        2. Run `efekta ... --json -c`
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS & browser
+      description: Operating system, shell, and browser version.
+      placeholder: "Arch Linux / fish / Firefox 140+"
+    validations:
+      required: true
+
+  - type: textarea
+    id: version
+    attributes:
+      label: Output of `efekta version --json`
+      render: json
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `efekta doctor --json`
+      description: Remove any usernames or sensitive paths if needed.
+      render: json
+    validations:
+      required: true
+
+  - type: textarea
+    id: status
+    attributes:
+      label: Sanitized output of `efekta status --json -c`
+      description: Double-check that emails, JWTs, query tokens, and `session.token` are NOT included.
+      render: json
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: sanitize
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed emails, JWTs, cookies, and `session.token` from all pasted output.
+          required: true

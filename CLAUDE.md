@@ -1,11 +1,11 @@
 # CLAUDE.md — Efekta Turbo Playbook for Claude Code
 
-Use `efekta` v3.0 (Turbo Autonomous Engine) to complete English lessons on `learn.better.efekta.com` in **1 command per session/screen**.
+Use `efekta` v1.0 to complete English lessons on `learn.better.efekta.com` in **1 command per session/screen**.
 
 ## 5 Golden Rules
 1. **Let the program do the work first (`efekta auto`):** `efekta auto --json -c` autonomously unlocks video/reading cards, runs the `>50%` Step Activity Planner (skipping straight to `Step summary` once `>50%` pass, or speaking drills if needed), conducts avatar dialogues, writes essays (with dynamic recipient extraction), and solves ALL regular-lesson exercises (`multiple_choice`, `selection_gaps`, `categorize_columns` incl. distractors, `matching_pairs`, `order_dialogue`, `order_sentence`, and `Verb | Noun` tables incl. ~90 irregular B1–C1 pairs). It stops only on Progress Tests (`progress_test_choice`), CAPTCHA (`human_verification_required`), `lesson_completed`, or rare free-text blanks.
 2. **ALWAYS end manual exercise batches with `; next` (or `; auto`):** Fast-forwards through reading cards, `"Correct answers"` review screens, self-evaluations, `"Step passed!"` summaries, and Lesson Overviews in a single roundtrip. Batches fail fast on unknown commands/typos, reset DOM snapshots on navigation, forward `stoppedAt`/`needsAgent`/`steps`, and support cross-frame `lesson` in any position (`batch "lesson U2L1; auto"`).
-3. **ALWAYS pass `--json -c` (Compact Mode):** Strips the verbose `elements` coordinate array (saving 80% tokens) and highlights `data.agentHint` (`exerciseType` incl. `course_overview`/`lesson_completed`, `actionTemplate`, `slots`, `items`, `options`, `inputs`, `activities`). Standalone `solve *` also returns full `PageState`. Use `--` before literal flag-like text (`efekta type input-1 -- -c`).
+3. **ALWAYS pass `--json -c` (Compact Mode):** Strips the verbose `elements` coordinate array (cutting payload size by 66.9%–75.9%, `-72.2%` total in `make bench`) and highlights `data.agentHint` (`exerciseType` incl. `course_overview`/`lesson_completed`, `actionTemplate`, `slots`, `items`, `options`, `inputs`, `activities`). Standalone `solve *` also returns full `PageState`. Use `--` before literal flag-like text (`efekta type input-1 -- -c`).
 4. **Skip multi-phrase pronunciation drills in 1 command:** Run `efekta skip --json -c` to skip all phrases in a pronunciation drill and advance (blocked on Progress Tests).
 5. **PROGRESS TEST MANDATE ("Take the final test") & ANTI-BOT GUARD — ZERO TRIAL-AND-ERROR:**
    - **NEVER use `auto`, `solve *`, `skip`, or `sequence auto` on formal Progress Tests.** Every exam question is single-shot and counts toward the 70% certificate threshold.
@@ -33,11 +33,13 @@ Use `efekta` v3.0 (Turbo Autonomous Engine) to complete English lessons on `lear
 | `human_verification_required` | **STOP & ask user** to complete verification in browser |
 
 ## Repository Layout & Verification
-- Go CLI / daemon / MCP / protocol: `cmd/efekta/`, `pkg/daemon/`, `pkg/mcp/`, `pkg/protocol/`
-- Modular MV3 browser extension (zero build step): `extension/manifest.json`, `extension/background.js`, `extension/injected.js`, `extension/content.js`, `extension/content/*.js`
+- Go CLI / daemon / MCP / protocol / version: `cmd/efekta/`, `pkg/daemon/`, `pkg/mcp/`, `pkg/protocol/`, `pkg/version/`
+- Modular MV3 browser extension (zero build step): `extension/manifest.json`, `extension/background.js`, `extension/injected.js`, `extension/content.js`, `extension/content/*.js`, `extension/icons/`, `extension/scripts/build.js`
+- Utilities & diagnostics: `efekta version --json`, `efekta doctor --json`, `efekta setup auto`, `efekta skill` (`guide`), `efekta completion bash|zsh|fish|powershell`
 
 ```bash
-make test      # Run manifest/syntax checks, 38 JS tests, go vet & Go -race tests
+make test      # Run manifest/syntax checks, 53 JS tests, go vet & Go -race tests
+make bench     # Measure compact-vs-full JSON token benchmark
 make build     # Build ./bin/efekta
 make install   # Install ~/.local/bin/efekta
 make release   # Build ./dist/ cross-platform binaries

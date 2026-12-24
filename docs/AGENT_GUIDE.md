@@ -11,7 +11,7 @@ This guide is designed so that **any AI agent** (even lightweight or local model
    It only stops on Progress Tests (`progress_test_choice`), CAPTCHA (`human_verification_required`), `lesson_completed`, or rare free-text blanks.
 2. **ALWAYS end every interactive batch with `; next` (or `; auto`):**
    Appending `; next` clicks Next AND automatically fast-forwards through reading cards, "Correct answers" reviews, self-evaluations, "Step passed!" summaries, and Lesson Overviews until the next interactive exercise! Batches fail fast on unknown commands/typos, reset DOM snapshots on navigation, forward `stoppedAt`/`needsAgent`/`steps`, and support cross-frame `lesson` in any position (`efekta batch "lesson U2L1; auto" --json -c`), `wait 2s`/`1500ms`, and `eval`.
-3. **ALWAYS read `agentHint` first (use `--json -c` for 80% smaller output):**
+3. **ALWAYS read `agentHint` first (use `--json -c` for 66.9%–75.9% smaller payloads, `-72.2%` total in `make bench`):**
    `agentHint` gives you `exerciseType` (including `course_overview` and `lesson_completed`), `slots`, `items`, `options` (pre-populated even on `selection_gaps` in a single pass!), `activities`, and a ready-to-fill `actionTemplate`, plus `steps` / `stoppedAt` / `needsAgent` on `auto` and `batch ...; auto`. Standalone `solve *` also returns full `PageState`.
 4. **SKIP MULTI-PHRASE PRONUNCIATION DRILLS IN 1 COMMAND (`efekta skip`):**
    Whenever a pronunciation drill appears in Stages 1–5, run `efekta skip --json -c` to skip all phrases in 1 single shot and advance (disabled on Progress Tests).

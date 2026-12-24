@@ -1,6 +1,6 @@
 # AGENTS.md — Efekta Turbo Playbook (Autonomous Protocol)
 
-This repository provides **`efekta` v3.0 (Turbo Autonomous Engine)**, an ultra-fast CLI & MCP server for AI agents to inspect and complete English lessons on `learn.better.efekta.com`.
+This repository provides **`efekta` v1.0**, a fast CLI & MCP server for AI agents to inspect and complete English lessons on `learn.better.efekta.com`.
 
 ---
 
@@ -12,7 +12,7 @@ This repository provides **`efekta` v3.0 (Turbo Autonomous Engine)**, an ultra-f
 2. **ALWAYS end every manual exercise `batch` with `; next` (or `; auto`):**
    Appending `; next` clicks Next AND automatically fast-forwards through all consecutive passive screens (reading cards, "Correct answers" reviews, "Step passed!" summaries, Lesson Overviews) until the next interactive exercise! Batches fail fast on unknown commands/typos, reset DOM snapshots automatically across screen transitions, forward `stoppedAt`/`needsAgent`/`steps` to the top level, and support cross-frame `lesson` in any position (e.g. `efekta batch "lesson U2L1; auto" --json -c`).
 3. **ALWAYS pass `--json -c` (Compact Mode) and read `agentHint` FIRST:**
-   `--json -c` strips raw coordinate dumps (saving **80% tokens**) while providing:
+   `--json -c` strips raw coordinate dumps (cutting payload size by **66.9%–75.9%**, **`-72.2%` total** in `make bench`) while providing:
    - `exerciseType` (including `course_overview` and `lesson_completed`, with `steps`, `stoppedAt`, and `needsAgent` returned by `auto` and `batch ...; auto`!)
    - `actionTemplate` (ready-to-fill command!)
    - `slots`, `items`, `options`, `inputs`, `activities` (clean, deduplicated `id: text` lists)
@@ -102,7 +102,7 @@ efekta batch "solve sentence; next" --json -c
 ```bash
 efekta batch "dialogue; next" --json -c
 ```
-- Conducts the entire multi-turn AI avatar roleplay end to end, tracks already-tried phrases per turn, handles Firefox autoplay/mute recovery, clicks `"Finish skipped tasks"` if needed, and speaks cleanly via Voice Engine v3 without touching your real microphone.
+- Conducts the entire multi-turn AI avatar roleplay end to end, tracks already-tried phrases per turn, handles Firefox autoplay/mute recovery, clicks `"Finish skipped tasks"` if needed, and speaks cleanly via the built-in Voice Engine without touching your real microphone.
 
 ### `gaps` — Automatic Drawer & Input Filler
 ```bash

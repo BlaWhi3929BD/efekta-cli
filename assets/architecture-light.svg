@@ -41,7 +41,7 @@
     <text x="18" y="68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#52525b">127.0.0.1:8765</text>
     <line x1="18" y1="82" x2="226" y2="82" stroke="#e4e4e7" stroke-width="1"/>
     <text x="18" y="106" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">Auto-starts on demand</text>
-    <text x="18" y="130" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">Host / Origin / CSRF checks</text>
+    <text x="18" y="130" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">32-byte token, Host / Origin</text>
     <text x="18" y="154" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">SSRF-hardened audio proxy</text>
     <text x="18" y="178" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">Bounded TTS &amp; cache limits</text>
   </g>
@@ -59,7 +59,7 @@
     <line x1="18" y1="82" x2="226" y2="82" stroke="#e4e4e7" stroke-width="1"/>
     <text x="18" y="106" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">background.js frame router</text>
     <text x="18" y="130" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">9 modular content/ scripts</text>
-    <text x="18" y="154" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">injected.js Voice Engine v3</text>
+    <text x="18" y="154" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">injected.js Voice Engine</text>
     <text x="18" y="178" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">One-shot Web Audio inject</text>
   </g>
 
