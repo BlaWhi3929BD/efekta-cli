@@ -30,12 +30,23 @@ jobs:
         shell: bash
         run: |
           node -e 'JSON.parse(require("fs").readFileSync("extension/manifest.json","utf8"))'
-          for f in extension/*.js extension/content/*.js extension/tests/*.js; do
+          for f in extension/*.js extension/content/*.js extension/scripts/*.js extension/tests/*.js scripts/*.js; do
             node -c "$f" || exit 1
           done
 
       - name: Run extension JS unit tests
         run: node --test extension/tests/extension.test.js
+
+      - name: Check Go formatting (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l ./cmd ./pkg)"
+          if [ -n "$unformatted" ]; then
+            echo "Files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
 
       - name: Run go vet
         run: go vet ./...
@@ -53,3 +64,13 @@ jobs:
         env:
           CGO_ENABLED: '0'
         run: go build -trimpath -ldflags="-s -w" -v ./cmd/efekta
+
+      - name: Smoke check built binary
+        shell: bash
+        run: |
+          BIN=./efekta
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            BIN=./efekta.exe
+          fi
+          "$BIN" version --json
+          "$BIN" doctor --json

@@ -65,7 +65,11 @@ $buildExit = 1
 Push-Location $scriptDir
 try {
     $env:CGO_ENABLED = "0"
-    & go build -trimpath -ldflags="-s -w" -o $exePath ./cmd/efekta
+    $ldflags = "-s -w"
+    if (-not [string]::IsNullOrWhiteSpace($env:VERSION)) {
+        $ldflags = "$ldflags -X efekta-cli/pkg/version.Version=$($env:VERSION)"
+    }
+    & go build -trimpath -ldflags=$ldflags -o $exePath ./cmd/efekta
     $buildExit = $LASTEXITCODE
 } finally {
     Pop-Location
@@ -162,6 +166,17 @@ public static extern System.IntPtr SendMessageTimeout(
 Write-Host "`n======================================================" -ForegroundColor Green
 Write-Host "     Installation Complete!                           " -ForegroundColor Green
 Write-Host "======================================================" -ForegroundColor Green
+
+Write-Host "`nHealth check:" -ForegroundColor White
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    & $installedExe doctor
+} catch {
+    Write-Host "Note: doctor check exited with a warning: $_" -ForegroundColor Yellow
+} finally {
+    $ErrorActionPreference = $prevEAP
+}
 
 Write-Host "`nNext 2 Steps to Start:" -ForegroundColor Cyan
 Write-Host "1. Load Extension in Chrome, Brave, or Edge:" -ForegroundColor White

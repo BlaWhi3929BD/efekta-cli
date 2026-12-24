@@ -27,25 +27,35 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Check Go formatting
+        run: |
+          unformatted="$(gofmt -l ./cmd ./pkg)"
+          if [ -n "$unformatted" ]; then
+            echo "Files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
       - name: Verify extension and Go tests
         run: make test
 
-      - name: Build cross-platform binaries and SHA256SUMS
+      - name: Build cross-platform binaries, extension archives, and SHA256SUMS
         run: |
-          make release
-          cd dist
-          sha256sum efekta-* > SHA256SUMS
-          sha256sum -c SHA256SUMS
-          ls -la
+          VERSION="${GITHUB_REF_NAME#v}"
+          make release VERSION="${VERSION}"
+          (cd dist && sha256sum -c SHA256SUMS)
+          ls -la dist
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             dist/efekta-linux-amd64
             dist/efekta-linux-arm64
             dist/efekta-darwin-amd64
             dist/efekta-darwin-arm64
             dist/efekta-windows-amd64.exe
+            dist/efekta-extension-*.zip
             dist/SHA256SUMS

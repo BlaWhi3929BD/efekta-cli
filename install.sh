@@ -3,6 +3,31 @@
 # One-command installer for beginners: bash install.sh
 set -euo pipefail
 
+NO_MODIFY_PATH=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-modify-path)
+      NO_MODIFY_PATH=1
+      ;;
+    -h|--help)
+      echo "Usage: bash install.sh [--no-modify-path] [--help]"
+      echo ""
+      echo "Options:"
+      echo "  --no-modify-path  Do not edit shell profile files to add ~/.local/bin to PATH"
+      echo "  --help, -h        Show this help message"
+      echo ""
+      echo "Environment variables:"
+      echo "  VERSION           Optional version string injected via Go -ldflags"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1 (run with --help for usage)" >&2
+      exit 1
+      ;;
+  esac
+  shift
+done
+
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
 YELLOW='\033[1;33m'
@@ -84,10 +109,14 @@ fi
 
 # 3. Build static binary
 echo -e "\nBuilding static ${BIN_NAME} binary..."
+LDFLAGS="-s -w"
+if [ -n "${VERSION:-}" ]; then
+  LDFLAGS="${LDFLAGS} -X efekta-cli/pkg/version.Version=${VERSION}"
+fi
 mkdir -p "$SCRIPT_DIR/bin"
 (
   cd "$SCRIPT_DIR"
-  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "bin/$BIN_NAME" ./cmd/efekta
+  CGO_ENABLED=0 go build -trimpath -ldflags="$LDFLAGS" -o "bin/$BIN_NAME" ./cmd/efekta
 )
 echo -e "✓ Built ${GREEN}$SCRIPT_DIR/bin/$BIN_NAME${NC}"
 
@@ -105,41 +134,46 @@ CURRENT_PATH=":${PATH:-}:"
 if [[ "$CURRENT_PATH" != *":$TARGET_DIR:"* ]]; then
   echo -e "\n${YELLOW}Notice:${NC} $TARGET_DIR is not currently in your system PATH."
 
-  USER_SHELL="$(basename "${SHELL:-}")"
-  if [ "$USER_SHELL" = "fish" ]; then
-    FISH_CFG="$HOME/.config/fish/config.fish"
-    mkdir -p "$(dirname "$FISH_CFG")"
-    if ! grep -qs '\.local/bin' "$FISH_CFG" 2>/dev/null; then
-      echo 'fish_add_path "$HOME/.local/bin"' >> "$FISH_CFG"
-      echo -e "✓ Automatically added $TARGET_DIR to ${GREEN}$FISH_CFG${NC}"
-      echo -e "  Open a new terminal (or run ${GREEN}source $FISH_CFG${NC}) to refresh PATH."
-    fi
+  if [ "$NO_MODIFY_PATH" -eq 1 ]; then
+    echo -e "Skipping shell profile update (--no-modify-path). Add this manually if needed:"
+    echo -e "  ${GREEN}export PATH=\"\$HOME/.local/bin:\$PATH\"${NC}"
   else
-    SHELL_RC=""
-    case "$USER_SHELL" in
-      zsh) SHELL_RC="$HOME/.zshrc" ;;
-      bash) SHELL_RC="$HOME/.bashrc" ;;
-      *)
-        if [ -f "$HOME/.zshrc" ]; then
-          SHELL_RC="$HOME/.zshrc"
-        elif [ -f "$HOME/.bashrc" ]; then
-          SHELL_RC="$HOME/.bashrc"
-        elif [ -f "$HOME/.profile" ]; then
-          SHELL_RC="$HOME/.profile"
-        fi
-        ;;
-    esac
-
-    if [ -n "$SHELL_RC" ]; then
-      PATH_LINE='export PATH="$HOME/.local/bin:$PATH"'
-      if ! grep -qs '\.local/bin' "$SHELL_RC" 2>/dev/null; then
-        echo "$PATH_LINE" >> "$SHELL_RC"
-        echo -e "✓ Automatically added $TARGET_DIR to ${GREEN}$SHELL_RC${NC}"
-        echo -e "  Run: ${GREEN}source $SHELL_RC${NC} (or open a new terminal) to refresh PATH."
+    USER_SHELL="$(basename "${SHELL:-}")"
+    if [ "$USER_SHELL" = "fish" ]; then
+      FISH_CFG="$HOME/.config/fish/config.fish"
+      mkdir -p "$(dirname "$FISH_CFG")"
+      if ! grep -qs '\.local/bin' "$FISH_CFG" 2>/dev/null; then
+        echo 'fish_add_path "$HOME/.local/bin"' >> "$FISH_CFG"
+        echo -e "✓ Automatically added $TARGET_DIR to ${GREEN}$FISH_CFG${NC}"
+        echo -e "  Open a new terminal (or run ${GREEN}source $FISH_CFG${NC}) to refresh PATH."
       fi
     else
-      echo -e "Add this line to your shell profile:"
-      echo -e "  ${GREEN}export PATH=\"\$HOME/.local/bin:\$PATH\"${NC}"
+      SHELL_RC=""
+      case "$USER_SHELL" in
+        zsh) SHELL_RC="$HOME/.zshrc" ;;
+        bash) SHELL_RC="$HOME/.bashrc" ;;
+        *)
+          if [ -f "$HOME/.zshrc" ]; then
+            SHELL_RC="$HOME/.zshrc"
+          elif [ -f "$HOME/.bashrc" ]; then
+            SHELL_RC="$HOME/.bashrc"
+          elif [ -f "$HOME/.profile" ]; then
+            SHELL_RC="$HOME/.profile"
+          fi
+          ;;
+      esac
+
+      if [ -n "$SHELL_RC" ]; then
+        PATH_LINE='export PATH="$HOME/.local/bin:$PATH"'
+        if ! grep -qs '\.local/bin' "$SHELL_RC" 2>/dev/null; then
+          echo "$PATH_LINE" >> "$SHELL_RC"
+          echo -e "✓ Automatically added $TARGET_DIR to ${GREEN}$SHELL_RC${NC}"
+          echo -e "  Run: ${GREEN}source $SHELL_RC${NC} (or open a new terminal) to refresh PATH."
+        fi
+      else
+        echo -e "Add this line to your shell profile:"
+        echo -e "  ${GREEN}export PATH=\"\$HOME/.local/bin:\$PATH\"${NC}"
+      fi
     fi
   fi
 fi
@@ -148,8 +182,8 @@ fi
 echo -e "\n${GREEN}======================================================${NC}"
 echo -e "${GREEN}     Installation Complete!                           ${NC}"
 echo -e "${GREEN}======================================================${NC}"
-echo -e "Version check:"
-"$TARGET_DIR/$BIN_NAME" daemon status || true
+echo -e "Health check:"
+"$TARGET_DIR/$BIN_NAME" doctor || true
 
 echo -e "\n${BLUE}Next 2 Steps to Start:${NC}"
 echo -e "1. Open your browser's extension page:"
