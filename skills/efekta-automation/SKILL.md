@@ -1,9 +1,9 @@
 ---
 name: efekta-automation
-description: Ultra-fast 1-command-per-screen automation for learn.better.efekta.com using the efekta v3.0 Turbo Autonomous CLI and MCP server.
+description: Fast 1-command-per-screen automation for learn.better.efekta.com using the efekta v1.0 CLI and MCP server.
 ---
 
-# Efekta Automation Skill (Turbo Autonomous Engine v3.0)
+# Efekta Automation Skill (v1.0)
 
 Use this skill whenever the user asks you to inspect, navigate, or complete lessons, units, or levels on `learn.better.efekta.com`.
 
@@ -16,7 +16,7 @@ Use this skill whenever the user asks you to inspect, navigate, or complete less
 3. **Never call `status` or `wait` manually between exercises:**
    Every `batch`, `auto`, `solve`, and `next` call automatically waits for UI locks and returns the new `PageState` (plus `steps` / `stoppedAt` / `needsAgent` on `auto` and `batch ...; auto`).
 4. **Always pass `--json -c` (Compact Mode):**
-   Strips the verbose `elements` coordinate dump (saving 80% tokens) while preserving `agentHint` (`exerciseType` incl. `course_overview`/`lesson_completed`, `actionTemplate`, `slots`, `items`, `options`, `inputs`, `activities`) and `contextText`. Use `--` before literal flag-like text.
+   Strips the verbose `elements` coordinate dump (cutting JSON size by 66.9%–75.9%, `-72.2%` total in `make bench`) while preserving `agentHint` (`exerciseType` incl. `course_overview`/`lesson_completed`, `actionTemplate`, `slots`, `items`, `options`, `inputs`, `activities`) and `contextText`. Use `--` before literal flag-like text.
 5. **PROGRESS TEST MANDATE ("Take the final test") & ANTI-BOT GUARD:**
    - **TRIAL-AND-ERROR / BRUTE-FORCE (`solve *`, `auto`, `skip`, `sequence auto`) ARE STRICTLY FORBIDDEN ON PROGRESS TESTS!**
    - The engine detects Progress Tests across frames (propagating top-tab URL into cross-origin player iframes), tags them as `exerciseType: "progress_test_choice"`, and blocks `auto`, all `solve *`, `skip`, and `sequence auto` to safeguard your exam score. Analyze the question carefully and submit with `efekta batch "pick opt-X; next" --json -c`.

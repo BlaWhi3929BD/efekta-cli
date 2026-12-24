@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,12 +22,17 @@ import (
 	"efekta-cli/pkg/daemon"
 	"efekta-cli/pkg/mcp"
 	"efekta-cli/pkg/protocol"
+	"efekta-cli/pkg/version"
+	"efekta-cli/skills"
 )
 
-const (
-	ApiURL    = "http://127.0.0.1:8765/api/exec"
-	HealthURL = "http://127.0.0.1:8765/api/health"
-)
+func getAPIURL() string {
+	return "http://127.0.0.1:" + daemon.GetPort() + "/api/exec"
+}
+
+func getHealthURL() string {
+	return "http://127.0.0.1:" + daemon.GetPort() + "/api/health"
+}
 
 var (
 	localHTTPTransport = &http.Transport{}
@@ -62,7 +68,7 @@ func checkDaemonHealth(healthURL string) (map[string]interface{}, bool) {
 }
 
 func isDaemonRunning() bool {
-	_, ok := checkDaemonHealth(HealthURL)
+	_, ok := checkDaemonHealth(getHealthURL())
 	return ok
 }
 
@@ -236,26 +242,29 @@ func ensureDaemon() error {
 		waitCh <- cmd.Wait()
 	}()
 
+	port := daemon.GetPort()
+	healthURL := getHealthURL()
+
 	for i := 0; i < 40; i++ {
 		select {
 		case waitErr := <-waitCh:
 			if isDaemonRunning() {
-				waitForBrowserConnected(HealthURL, 6000*time.Millisecond, 150*time.Millisecond)
+				waitForBrowserConnected(healthURL, 6000*time.Millisecond, 150*time.Millisecond)
 				return nil
 			}
 			if tail := readDaemonLogTailFrom(logPath, startOffset); tail != "" {
 				if strings.Contains(tail, "address already in use") {
 					if pid, ok := readPIDFileInt(daemon.GetPIDFilePath()); ok {
-						return fmt.Errorf("daemon exited during startup (%v): %s (port %s is already in use; PID file records PID %d — it may be hung or unresponsive; run 'efekta daemon stop' or terminate it and retry) (log: %s)", waitErr, tail, daemon.WsPort, pid, logPath)
+						return fmt.Errorf("daemon exited during startup (%v): %s (port %s is already in use; PID file records PID %d — it may be hung or unresponsive; run 'efekta daemon stop' or terminate it and retry) (log: %s)", waitErr, tail, port, pid, logPath)
 					}
-					return fmt.Errorf("daemon exited during startup (%v): %s (another daemon or process is using port %s without a PID file; run 'efekta daemon stop' or terminate it and retry) (log: %s)", waitErr, tail, daemon.WsPort, logPath)
+					return fmt.Errorf("daemon exited during startup (%v): %s (another daemon or process is using port %s without a PID file; run 'efekta daemon stop' or terminate it and retry) (log: %s)", waitErr, tail, port, logPath)
 				}
 				return fmt.Errorf("daemon exited during startup (%v): %s (log: %s)", waitErr, tail, logPath)
 			}
 			return fmt.Errorf("daemon exited during startup (%v) (log: %s)", waitErr, logPath)
 		case <-time.After(100 * time.Millisecond):
 			if isDaemonRunning() {
-				waitForBrowserConnected(HealthURL, 6000*time.Millisecond, 150*time.Millisecond)
+				waitForBrowserConnected(healthURL, 6000*time.Millisecond, 150*time.Millisecond)
 				return nil
 			}
 		}
@@ -285,6 +294,11 @@ func sendCommandHTTPContext(parentCtx context.Context, apiURL string, cmd protoc
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(daemon.ClientHeader, daemon.ClientValue)
+	tokenPath := daemon.GetSessionTokenPath()
+	token, tokErr := daemon.ReadSessionToken(tokenPath)
+	if tokErr == nil && token != "" {
+		req.Header.Set(daemon.TokenHeader, token)
+	}
 
 	httpResp, err := localHTTPClient.Do(req)
 	if err != nil {
@@ -297,6 +311,9 @@ func sendCommandHTTPContext(parentCtx context.Context, apiURL string, cmd protoc
 		msg := strings.TrimSpace(string(errBody))
 		if msg == "" {
 			msg = httpResp.Status
+		}
+		if httpResp.StatusCode == http.StatusUnauthorized && tokErr != nil {
+			return nil, fmt.Errorf("daemon returned HTTP %d: %s (token file %s: %v; run 'efekta doctor' or 'efekta daemon stop')", httpResp.StatusCode, msg, tokenPath, tokErr)
 		}
 		return nil, fmt.Errorf("daemon returned HTTP %d: %s", httpResp.StatusCode, msg)
 	}
@@ -317,7 +334,7 @@ func execCommandContext(ctx context.Context, cmd protocol.Command) (*protocol.Re
 	if err := ensureDaemon(); err != nil {
 		return nil, err
 	}
-	return sendCommandHTTPContext(ctx, ApiURL, cmd)
+	return sendCommandHTTPContext(ctx, getAPIURL(), cmd)
 }
 
 func mergeAutoReadNotes(dst *protocol.Response, incoming *protocol.Response) {
@@ -454,22 +471,22 @@ func ParseBatchString(batchStr string) []protocol.BatchSubCommand {
 }
 
 func printHelp() {
-	fmt.Println(`efekta v3.0 (Turbo + Voice Engine) - Ultra-fast CLI & MCP Server for learn.better.efekta.com
+	fmt.Printf(`efekta %s - CLI & MCP Server for learn.better.efekta.com
 
 USAGE:
   efekta <command> [arguments] [flags]
 
-TURBO MACRO COMMANDS (1-Command-Per-Screen):
+MACRO COMMANDS (1-Command-Per-Screen):
   next / ff                    Auto-advance & fast-forward through passive/reading/video/summary/eval screens
   auto / autopilot [N] [speak] [--humanize[=fast|normal|slow]]
-                               Autonomous progression (solves all regular exercises, >50% step skip, dialogues, essays).
+                               Autonomous progression (solves all regular exercises, >50%% step skip, dialogues, essays).
                                With --humanize, adds realistic pacing/typing/media playback and auto-continues chunks until lesson end.
   skip                         Skip all remaining phrases in a pronunciation drill in 1 shot & advance
   pick <id1,id2,...>           Click 1 or more options/tokens with auto-unlock wait (e.g. pick opt-1,opt-3)
   pair "<slot:item, ...>"      Match all left:right pairs in 1 roundtrip (e.g. pair "slot-1:item-3, slot-2:item-1")
   sort "<slot:item1,item2>"    Sort items into categories (immune to DOM removal across batch steps)
   gaps "<word1, word2, ...>"   Fill selection-gap drawers or text blanks in order (auto-opens drawers)
-  speak [all|"<phrase>"]       Speak target English phrase(s) via native reference audio loopback or TTS!
+  speak [all|"<phrase>"]       Speak target English phrase(s) via native reference audio loopback or TTS
   dialogue [picks]             Conduct multi-turn AI avatar dialogues (handles speech & tap turns)
   essay ["<text>"]             Auto-write or type 80-120+ word formal essay/email, submit & pass evaluation
   sequence ["<words>"]         Auto-order tokens in tap-sequencing task, wait for pop-back & advance
@@ -487,78 +504,63 @@ CORE COMMANDS:
   eval "<css_selector>"        Inspect matching DOM elements by CSS selector
   screen [-o file.png]         Capture lossless PNG screenshot of the Efekta tab
   solve <strategy>             Smart solver (regular lessons): auto | choice | gaps | sort | pair | order | sentence | speak
-  voice [status|disarm|events] Inspect Voice Engine v3 status or disarm microphone override
+  voice [status|disarm|events] Inspect Voice Engine status or disarm microphone override
   reload [all|ext|tab]         Reload browser extension and/or Efekta tab
 
 AI & SYSTEM COMMANDS:
-  guide                        Print the Genius 1-Look AI Agent Decision Matrix & Playbook
+  guide / skill                Print the embedded AI agent skill & decision matrix
   mcp                          Start Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio
   daemon [run|stop|status]     Manage background WebSocket daemon (auto-starts on any command)
+  version [--json]             Print CLI version, Go runtime, platform, and active port
+  doctor [--json]              Run diagnostics for binary, daemon, session token, log, and browser extension
+  setup [client] [--dry-run]   Register efekta MCP server in AI client configs
+  completion <shell>           Print shell completion script (bash | zsh | fish | powershell)
 
 FLAGS:
   --json                       Output machine-readable JSON (recommended for AI agents)
-  -c, --compact                Strip raw elements list from JSON (keeps agentHint & context, saves 80% tokens)
+  -c, --compact                Strip raw elements list from JSON (keeps agentHint & context)
   -o, --output <path>          File output path (for screen)
   --humanize[=fast|normal|slow] Human-like pacing for 'auto' (default: normal; auto-continues chunks until lesson end)
+  --dry-run                    Preview changes without writing files (for setup)
   --                           Stop flag parsing (treat following arguments literally)
 
-TURBO EXAMPLES:
+ENVIRONMENT VARIABLES:
+  EFEKTA_PORT                  Override local daemon port (1024..65535, default: 8765).
+                               Note: the MV3 browser extension connects to 127.0.0.1:8765.
+  EFEKTA_TOKEN_PATH            Override path to the daemon session token file
+
+EXAMPLES:
   efekta next --json -c
   efekta batch "pick opt-1,opt-3; next" --json -c
   efekta batch "pair slot-1:item-3, slot-2:item-1, slot-3:item-2; next" --json -c
   efekta batch "sort slot-1:item-1,item-3; sort slot-2:item-2,item-4; next" --json -c
   efekta batch "gaps wait, better, time, lifestyle, yourself; next" --json -c
-  efekta batch "speak all; next" --json -c`)
+  efekta batch "speak all; next" --json -c
+`, version.Version)
 }
 
 func printAgentGuide() {
-	fmt.Println(`# EFEKTA TURBO v3.0 AGENT GUIDE (1-COMMAND-PER-SCREEN PLAYBOOK)
+	fmt.Print(skills.SkillMarkdown)
+}
 
-## 0. THE 5 GOLDEN RULES (MEMORIZE THESE!)
-1. **LET THE PROGRAM DO THE WORK FIRST ('efekta auto'):**
-   'efekta auto --json -c' autonomously unlocks video/reading cards, runs the >50% Step Activity Planner (skipping straight to Step summary once >50% pass, or speaking drills when needed), solves all regular-lesson exercises (multiple_choice, selection_gaps, categorize_columns incl. distractors, matching_pairs, order_dialogue, order_sentence, word-family tables), conducts avatar dialogues, and submits essays.
-   It stops only on Progress Tests ('progress_test_choice'), CAPTCHA ('human_verification_required'), or free-text edge cases.
-2. **ALWAYS end every manual exercise batch with '; next' (or '; auto'):**
-   Appending '; next' clicks Next AND fast-forwards through reading cards, "Correct answers" reviews, self-evaluations, "Step passed!" summaries, and Lesson Overviews.
-3. **ALWAYS read 'agentHint' first (use '--json -c' for 80% smaller output):**
-   'agentHint' gives you 'exerciseType', 'slots', 'items', 'options' (pre-populated even on selection_gaps!), 'activities', and a ready-to-fill 'actionTemplate'.
-4. **SKIP MULTI-PHRASE PRONUNCIATION DRILLS IN 1 COMMAND ('efekta skip'):**
-   Whenever an optional pronunciation drill appears in Stages 1–5, run 'efekta skip --json -c' to skip all phrases in 1 shot and advance.
-5. **PROGRESS TEST MANDATE ("Take the final test") & ANTI-BOT GUARD:**
-   - TRIAL-AND-ERROR / BRUTE-FORCE ('solve *' and 'auto') ARE STRICTLY FORBIDDEN ON FORMAL TESTS!
-   - On the Progress Test, every question is an unrepeatable formal assessment; incorrect choices directly degrade the certificate score below the mandatory 70% threshold.
-   - The engine automatically detects Progress Tests and safely blocks all trial-and-error solvers. Always analyze questions grammatically and submit with 'efekta batch "pick opt-X; next" --json -c'.
-   - Never bypass 'human_verification_required' (Cloudflare Turnstile / reCAPTCHA): report to the user and pause.
+func versionPayload() map[string]interface{} {
+	return map[string]interface{}{
+		"version":   version.Version,
+		"goVersion": runtime.Version(),
+		"os":        runtime.GOOS,
+		"arch":      runtime.GOARCH,
+		"platform":  runtime.GOOS + "/" + runtime.GOARCH,
+		"port":      daemon.GetPort(),
+	}
+}
 
----
-
-## 1. INSTANT DECISION MATRIX (SEE TYPE -> RUN 1 COMMAND)
-
-| 'exerciseType' in State | Instant 1-Roundtrip Command | MCP Tool Equivalent |
-| :--- | :--- | :--- |
-| 'course_overview' / dashboard | 'efekta batch "lesson next; auto" --json -c' | efekta_lesson(target="next") |
-| 'passive_screen' / 'video_stage' / 'lesson_overview' | 'efekta auto --json -c' (or 'efekta next --json -c') | efekta_autopilot() |
-| 'multiple_choice' (regular lesson) | 'efekta batch "solve choice; next" --json -c' | efekta_solve(strategy="choice") |
-| 'progress_test_choice' (Final Test) | 'efekta batch "pick opt-X; next" --json -c' (Analyze first!) | efekta_batch(commands="pick opt-X; next") |
-| 'speaking_practice' (Stages 1–5 drill) | 'efekta skip --json -c' (or 'efekta batch "speak all; next" --json -c') | efekta_solve(strategy="speak") |
-| 'speaking_avatar' (AI video roleplay) | 'efekta batch "dialogue; next" --json -c' | efekta_dialogue() |
-| 'selection_gaps' / 'fill_in_the_blanks' (table) | 'efekta batch "solve gaps; next" --json -c' (or 'gaps w1, w2; next') | efekta_solve(strategy="gaps") |
-| 'writing_essay' (80–120+ words) | 'efekta batch "essay; next" --json -c' | efekta_essay(text="auto") |
-| 'matching_pairs' | 'efekta batch "solve pair; next" --json -c' (or 'pair slot-1:item-X; next') | efekta_solve(strategy="pair") |
-| 'categorize_columns' (sorting) | 'efekta batch "solve sort; next" --json -c' (or 'sort slot-1:item-1; next') | efekta_solve(strategy="sort") |
-| 'order_sentence' (tap sequence) | 'efekta batch "solve sentence; next" --json -c' (or 'sequence "<text>"; next') | efekta_solve(strategy="sentence") |
-| 'order_sentence' (token picker) | 'efekta batch "pick item-3,item-1,item-4,item-2; next" --json -c' | efekta_batch(commands="pick ...; next") |
-| 'order_dialogue' (cdk-drag reordering) | 'efekta batch "solve order; next" --json -c' (or 'drag item-2 item-1; next') | efekta_solve(strategy="order") |
-
----
-
-## 2. AUTONOMOUS LESSON NAVIGATION
-  efekta lesson next --json -c       # Automatically find & start next incomplete lesson
-  efekta lesson list --json -c       # View structured units, lessons & progress summary
-  efekta lesson U3L1 --json -c       # Jump directly to Unit 3 Lesson 1
-  efekta lesson TEST --json -c       # Jump directly to Final Progress Test
-  efekta lesson resume --json -c     # Continue current in-progress lesson
-  efekta lesson close --json -c      # Exit active lesson back to course overview`)
+func handleVersionCmd(jsonOut bool) {
+	info := versionPayload()
+	if jsonOut {
+		printJSON(info)
+		return
+	}
+	fmt.Printf("efekta %s (%s, %s, port %s)\n", info["version"], info["goVersion"], info["platform"], info["port"])
 }
 
 func isKnownFlag(arg string) bool {
@@ -568,7 +570,8 @@ func isKnownFlag(arg string) bool {
 		arg == "-o" ||
 		arg == "--output" ||
 		arg == "--humanize" ||
-		strings.HasPrefix(arg, "--humanize=")
+		strings.HasPrefix(arg, "--humanize=") ||
+		arg == "--dry-run"
 }
 
 func parseGlobalFlags(args []string) (jsonOutput bool, compactOutput bool) {
@@ -655,8 +658,24 @@ func main() {
 		printHelp()
 		return
 
-	case "guide", "playbook", "ai-help":
+	case "guide", "skill", "playbook", "ai-help":
 		printAgentGuide()
+		return
+
+	case "version", "--version", "-v":
+		handleVersionCmd(jsonOutput)
+		return
+
+	case "doctor":
+		handleDoctorCmd(jsonOutput)
+		return
+
+	case "setup":
+		handleSetupCmd(posArgs[1:], jsonOutput)
+		return
+
+	case "completion":
+		handleCompletionCmd(posArgs[1:])
 		return
 
 	case "mcp":
@@ -837,7 +856,7 @@ func main() {
 			_, _ = execCommand(protocol.Command{Action: "reload_extension"})
 			time.Sleep(400 * time.Millisecond)
 			for i := 0; i < 20; i++ {
-				if data, ok := checkDaemonHealth(HealthURL); ok && data["browserConnected"] == true {
+				if data, ok := checkDaemonHealth(getHealthURL()); ok && data["browserConnected"] == true {
 					break
 				}
 				time.Sleep(200 * time.Millisecond)
@@ -1038,33 +1057,57 @@ func handleDaemonCmd(subCmd string, jsonOut bool) {
 		}
 
 	case "status":
-		data, ok := checkDaemonHealth(HealthURL)
+		port := daemon.GetPort()
+		logPath := daemon.GetLogFilePath()
+		tokenPath := daemon.GetSessionTokenPath()
+		data, ok := checkDaemonHealth(getHealthURL())
 		if !ok {
 			if jsonOut {
-				printJSON(map[string]interface{}{"status": "stopped", "browserConnected": false})
+				printJSON(map[string]interface{}{
+					"status":           "stopped",
+					"browserConnected": false,
+					"port":             port,
+					"logPath":          logPath,
+					"tokenPath":        tokenPath,
+				})
 			} else {
 				fmt.Println("Daemon status: STOPPED (not running)")
+				fmt.Printf("Port         : %s\n", port)
+				fmt.Printf("Log path     : %s\n", logPath)
+				fmt.Printf("Token path   : %s\n", tokenPath)
 			}
 			return
 		}
+		if _, hasPort := data["port"]; !hasPort {
+			data["port"] = port
+		}
+		data["logPath"] = logPath
+		data["tokenPath"] = tokenPath
 		if jsonOut {
 			printJSON(data)
 			return
 		}
 		browserConnected := data["browserConnected"] == true
 		hasTab := data["hasEfektaTab"] == true
-		fmt.Printf("Daemon status: RUNNING on port %s\n", daemon.WsPort)
-		if browserConnected {
-			fmt.Printf("Browser extension: CONNECTED ✓ (Efekta tab active: %v)\n", hasTab)
-		} else {
-			fmt.Println("Browser extension: NOT CONNECTED ✗ (load extension & open learn.better.efekta.com)")
+		verStr, _ := data["version"].(string)
+		if verStr == "" {
+			verStr = "unknown"
 		}
+		fmt.Printf("Daemon status: RUNNING on port %v (version: %s)\n", data["port"], verStr)
+		if browserConnected {
+			fmt.Printf("Browser extension: CONNECTED (Efekta tab active: %v)\n", hasTab)
+		} else {
+			fmt.Println("Browser extension: NOT CONNECTED (load extension & open learn.better.efekta.com)")
+		}
+		fmt.Printf("Log path     : %s\n", logPath)
+		fmt.Printf("Token path   : %s\n", tokenPath)
 
 	case "stop":
+		port := daemon.GetPort()
 		pidBytes, err := os.ReadFile(daemon.GetPIDFilePath())
 		if err != nil {
 			healthy := isDaemonRunning()
-			portInUse := healthy || isLocalPortInUse(daemon.WsPort)
+			portInUse := healthy || isLocalPortInUse(port)
 			if !portInUse {
 				if jsonOut {
 					printJSON(map[string]interface{}{"success": true, "status": "already_stopped", "message": "Daemon PID file not found, may already be stopped."})
@@ -1076,9 +1119,9 @@ func handleDaemonCmd(subCmd string, jsonOut bool) {
 			orphanPIDs := findConfirmedEfektaDaemonPIDs()
 			if len(orphanPIDs) == 0 {
 				if healthy {
-					outputError(fmt.Errorf("daemon is running on port %s without a PID file (%s); stop the process manually", daemon.WsPort, daemon.GetPIDFilePath()), jsonOut)
+					outputError(fmt.Errorf("daemon is running on port %s without a PID file (%s); stop the process manually", port, daemon.GetPIDFilePath()), jsonOut)
 				} else {
-					outputError(fmt.Errorf("no PID file found (%s), but port %s is in use by an unresponsive process; stop it manually", daemon.GetPIDFilePath(), daemon.WsPort), jsonOut)
+					outputError(fmt.Errorf("no PID file found (%s), but port %s is in use by an unresponsive process; stop it manually", daemon.GetPIDFilePath(), port), jsonOut)
 				}
 				os.Exit(1)
 			}
@@ -1088,7 +1131,7 @@ func handleDaemonCmd(subCmd string, jsonOut bool) {
 		pid, convErr := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
 		healthy := isDaemonRunning()
 		if !healthy {
-			if !isLocalPortInUse(daemon.WsPort) {
+			if !isLocalPortInUse(port) {
 				if convErr == nil && pid > 0 {
 					daemon.ForceRemovePID(pid)
 				} else {
@@ -1111,9 +1154,9 @@ func handleDaemonCmd(subCmd string, jsonOut bool) {
 					return
 				}
 				if convErr == nil && pid > 0 {
-					outputError(fmt.Errorf("daemon health check failed, but port %s is still in use (PID file records PID %d); verify and stop the process manually", daemon.WsPort, pid), jsonOut)
+					outputError(fmt.Errorf("daemon health check failed, but port %s is still in use (PID file records PID %d); verify and stop the process manually", port, pid), jsonOut)
 				} else {
-					outputError(fmt.Errorf("daemon health check failed, but port %s is still in use (invalid PID in %s); stop the process manually", daemon.WsPort, daemon.GetPIDFilePath()), jsonOut)
+					outputError(fmt.Errorf("daemon health check failed, but port %s is still in use (invalid PID in %s); stop the process manually", port, daemon.GetPIDFilePath()), jsonOut)
 				}
 				os.Exit(1)
 			}
@@ -1141,9 +1184,10 @@ func stopConfirmedDaemonPIDs(pids []int, removePIDFile bool, pidFileExpected int
 			lastErr = err
 		}
 	}
+	port := daemon.GetPort()
 	stopped := false
 	for i := 0; i < 25; i++ {
-		if !isLocalPortInUse(daemon.WsPort) && !isDaemonRunning() {
+		if !isLocalPortInUse(port) && !isDaemonRunning() {
 			stopped = true
 			break
 		}
