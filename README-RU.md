@@ -3,20 +3,55 @@
 Кроссбраузерный CLI и сервер Model Context Protocol (MCP) для автоматизации уроков английского языка на [learn.better.efekta.com](https://learn.better.efekta.com).
 
 [![CI](https://img.shields.io/github/actions/workflow/status/BlaWhi3929BD/efekta-cli/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/BlaWhi3929BD/efekta-cli/actions/workflows/ci.yml)
+[![Pre-release](https://img.shields.io/badge/Pre--release-v1.0.0--rc.1-f59e0b.svg?style=flat-square)](https://github.com/BlaWhi3929BD/efekta-cli/releases/tag/v1.0.0-rc.1)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.23+-00ADD8.svg?style=flat-square)](https://go.dev/)
 [![Browsers](https://img.shields.io/badge/Browsers-Chrome%20%7C%20Edge%20%7C%20Brave%20%7C%20Firefox%20140%2B%20%7C%20Zen-52525b?style=flat-square)](#шаг-2-установка-расширения-в-браузер-2-минуты)
 [![MCP](https://img.shields.io/badge/MCP-Stdio%20Server-18181b.svg?style=flat-square)](#интеграция-mcp-для-ии-агентов)
 
-[English](README.md) | **Русский**
+[English](README.md) | **Русский** | [llms.txt](llms.txt)
 
 ## Быстрый старт за 3 шага
 
 ### Шаг 1: Установка `efekta`
 
-Для сборки из исходников нужен **Go 1.23+** (единственная внешняя зависимость: `github.com/gorilla/websocket v1.5.3`). Целевая версия серии: `v1.0.0-rc.1`. Сборка бинарников, `SHA256SUMS` и архивов расширения (`efekta-extension-chrome-<ver>.zip`, `efekta-extension-firefox-<ver>.zip`) настроена в [`.github/workflows/release.yml`](.github/workflows/release.yml); артефакты появятся в GitHub Releases после публикации тега `v*`, сейчас тегов ещё нет.
+#### Вариант A: готовые бинарники (`v1.0.0-rc.1`, без Go)
 
-#### Windows (PowerShell)
+Скачайте бинарник для вашей системы со страницы [pre-release `v1.0.0-rc.1`](https://github.com/BlaWhi3929BD/efekta-cli/releases/tag/v1.0.0-rc.1) и сверьте SHA-256 с `SHA256SUMS`:
+
+- **Linux (`x86_64`):** `efekta-linux-amd64` *(ARM64: `efekta-linux-arm64`)*
+```bash
+curl -fsSLO https://github.com/BlaWhi3929BD/efekta-cli/releases/download/v1.0.0-rc.1/efekta-linux-amd64
+curl -fsSLO https://github.com/BlaWhi3929BD/efekta-cli/releases/download/v1.0.0-rc.1/SHA256SUMS
+grep ' efekta-linux-amd64$' SHA256SUMS | sha256sum -c -
+mkdir -p ~/.local/bin && install -m 755 efekta-linux-amd64 ~/.local/bin/efekta
+```
+
+- **macOS (`Apple Silicon`):** `efekta-darwin-arm64` *(Intel: `efekta-darwin-amd64`)*
+```bash
+curl -fsSLO https://github.com/BlaWhi3929BD/efekta-cli/releases/download/v1.0.0-rc.1/efekta-darwin-arm64
+curl -fsSLO https://github.com/BlaWhi3929BD/efekta-cli/releases/download/v1.0.0-rc.1/SHA256SUMS
+grep ' efekta-darwin-arm64$' SHA256SUMS | shasum -a 256 -c -
+mkdir -p ~/.local/bin && install -m 755 efekta-darwin-arm64 ~/.local/bin/efekta
+```
+
+- **Windows (`x86_64`, PowerShell):** `efekta-windows-amd64.exe`
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.local\bin" | Out-Null
+Invoke-WebRequest -Uri "https://github.com/BlaWhi3929BD/efekta-cli/releases/download/v1.0.0-rc.1/efekta-windows-amd64.exe" -OutFile "efekta-windows-amd64.exe"
+Invoke-WebRequest -Uri "https://github.com/BlaWhi3929BD/efekta-cli/releases/download/v1.0.0-rc.1/SHA256SUMS" -OutFile "SHA256SUMS"
+$expected = (Select-String -Path SHA256SUMS -Pattern 'efekta-windows-amd64\.exe$').Line.Split()[0]
+$actual = (Get-FileHash -Algorithm SHA256 .\efekta-windows-amd64.exe).Hash
+if ($actual -ne $expected) { throw "SHA-256 mismatch: $actual != $expected" }
+Move-Item -Force .\efekta-windows-amd64.exe "$env:USERPROFILE\.local\bin\efekta.exe"
+```
+
+<details>
+<summary><b>Вариант B: сборка из исходников (нужен Go 1.23+)</b></summary>
+
+Единственная внешняя Go-зависимость: `github.com/gorilla/websocket v1.5.3`.
+
+- **Windows (PowerShell):**
 ```powershell
 git clone https://github.com/BlaWhi3929BD/efekta-cli.git
 cd efekta-cli
@@ -24,7 +59,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 *Если Go ещё не установлен: `winget install GoLang.Go`, перезапустите PowerShell для обновления `PATH` и повторите команду.*
 
-#### macOS (Apple Silicon и Intel)
+- **macOS (Apple Silicon и Intel):**
 ```bash
 git clone https://github.com/BlaWhi3929BD/efekta-cli.git
 cd efekta-cli
@@ -32,24 +67,25 @@ bash install.sh
 ```
 *Если Go ещё не установлен: `brew install go`. Флаг `--no-modify-path` отключает правку rc-файлов оболочки, переменная `VERSION=<ver>` задаёт версию сборки.*
 
-#### Linux (Arch, Ubuntu, Debian, Fedora, openSUSE и др.)
+- **Linux (Arch, Ubuntu, Debian, Fedora, openSUSE и др.):**
 ```bash
 git clone https://github.com/BlaWhi3929BD/efekta-cli.git
 cd efekta-cli
 bash install.sh
 ```
 *Параметры: `bash install.sh --no-modify-path` (опционально `VERSION`), либо установка через `make install` в `~/.local/bin/efekta`.*
+</details>
 
 ### Шаг 2: Установка расширения в браузер (2 минуты)
 
-Нативно работает в **Chrome, Edge, Brave, Opera, Vivaldi, Firefox 140+ и Zen Browser** (модульное MV3-расширение без этапа сборки, с иконками, динамической версией в popup и подсказкой `efekta doctor`):
+Нативно работает в **Chrome, Edge, Brave, Opera, Vivaldi, Firefox 140+ и Zen Browser** (модульное MV3-расширение без этапа сборки, с иконками, динамической версией в popup и подсказкой `efekta doctor`). Скачайте готовый архив из [`v1.0.0-rc.1`](https://github.com/BlaWhi3929BD/efekta-cli/releases/tag/v1.0.0-rc.1) (`efekta-extension-chrome-1.0.0-rc.1.zip` или `efekta-extension-firefox-1.0.0-rc.1.zip`) либо используйте папку `extension` из репозитория:
 
 1. Откройте страницу расширений браузера:
    - **Chrome, Brave, Opera, Vivaldi:** `chrome://extensions`
    - **Microsoft Edge:** `edge://extensions`
    - **Firefox 140+, Zen:** `about:debugging#/runtime/this-firefox`
-2. В браузерах на Chromium включите **Режим разработчика** (Developer mode), нажмите **Загрузить распакованное** и выберите папку `extension` внутри репозитория (например, `C:\Users\<Имя>\efekta-cli\extension` или `~/efekta-cli/extension`).
-3. В Firefox 140+ / Zen нажмите **Загрузить временное дополнение…** и выберите `extension/manifest.json`. Временные дополнения удаляются после перезапуска браузера, поэтому после рестарта загрузите `extension/manifest.json` повторно.
+2. В браузерах на Chromium включите **Режим разработчика** (Developer mode), нажмите **Загрузить распакованное** и выберите распакованную папку `efekta-extension-chrome-1.0.0-rc.1` (или `extension/` из репозитория).
+3. В Firefox 140+ / Zen распакуйте `efekta-extension-firefox-1.0.0-rc.1.zip`, нажмите **Загрузить временное дополнение…** и выберите `manifest.json` (или `extension/manifest.json` из репозитория). Временные дополнения удаляются после перезапуска браузера, поэтому после рестарта загрузите `manifest.json` повторно.
 4. Закрепите иконку **Efekta AI Bridge** на панели инструментов.
    - **Совет для Edge (Windows):** добавьте `learn.better.efekta.com` в **«Никогда не переводить эти сайты в спящий режим»** (`edge://settings/system`), чтобы активные уроки не прерывались.
 
@@ -281,10 +317,10 @@ make bench
 make build
 make install
 
-# Собрать релизные бинарники (./dist/: Linux, macOS, Windows) и ZIP-архивы расширения
-make release
-node extension/scripts/build.js --target chrome --version 1.0.0
-node extension/scripts/build.js --target firefox --version 1.0.0
+# Собрать релизные бинарники (./dist/: Linux, macOS, Windows), ZIP-архивы расширения и SHA256SUMS
+make release VERSION=1.0.0-rc.1
+node extension/scripts/build.js --target chrome --version 1.0.0 --out dist/ext-chrome
+node extension/scripts/build.js --target firefox --version 1.0.0 --out dist/ext-firefox
 ```
 
 ## Контрибьютинг, безопасность и лицензия
