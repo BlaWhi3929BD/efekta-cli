@@ -13,7 +13,40 @@ import (
 	"strings"
 
 	"efekta-cli/pkg/protocol"
+	"efekta-cli/pkg/version"
 )
+
+const defaultProtocolVersion = "2025-11-25"
+
+var supportedProtocolVersions = []string{
+	"2025-11-25",
+	"2025-06-18",
+	"2025-03-26",
+	"2024-11-05",
+}
+
+func negotiateProtocolVersion(params json.RawMessage) string {
+	var initParams struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	if len(params) > 0 && json.Unmarshal(params, &initParams) == nil {
+		requested := strings.TrimSpace(initParams.ProtocolVersion)
+		for _, v := range supportedProtocolVersions {
+			if requested == v {
+				return v
+			}
+		}
+	}
+	return defaultProtocolVersion
+}
+
+func toolAnnotations(readOnly, destructive, openWorld bool) map[string]interface{} {
+	return map[string]interface{}{
+		"readOnlyHint":    readOnly,
+		"destructiveHint": destructive,
+		"openWorldHint":   openWorld,
+	}
+}
 
 // CommandExecutor is a callback that executes a protocol.Command via the daemon
 type CommandExecutor func(cmd protocol.Command) (*protocol.Response, error)
@@ -91,13 +124,13 @@ func handleRPC(req rpcRequest, execFn CommandExecutor) rpcResponse {
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]interface{}{
-				"protocolVersion": "2024-11-05",
+				"protocolVersion": negotiateProtocolVersion(req.Params),
 				"capabilities": map[string]interface{}{
 					"tools": map[string]interface{}{},
 				},
 				"serverInfo": map[string]interface{}{
 					"name":    "efekta-cli-mcp",
-					"version": "3.0.0",
+					"version": version.Version,
 				},
 			},
 		}
@@ -156,12 +189,14 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_status",
 			"description": "Inspect the current learn.better.efekta.com lesson page. Returns exerciseType (multiple_choice, progress_test_choice, selection_gaps, fill_in_the_blanks, matching_pairs, categorize_columns, order_sentence, order_dialogue, writing_essay, speaking_practice, speaking_avatar, video_stage, passive_screen, lesson_overview, lesson_completed, course_overview, human_verification_required), prompt, contextText with inline [input-N]/[slot-N] markers, feedback, video status, canProceed flag, and agentHint.",
+			"annotations": toolAnnotations(true, false, false),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
 					"compact": map[string]interface{}{
 						"type":        "boolean",
-						"description": "Strip verbose coordinate dump (elements) to save 80% tokens, leaving agentHint, prompt, and state (default: true)",
+						"default":     true,
+						"description": "Omit verbose coordinate dump (elements) to return compact agentHint, prompt, and state (default: true)",
 					},
 				},
 			},
@@ -169,12 +204,14 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_next",
 			"description": "Auto-advance and fast-forward through consecutive passive screens (reading cards, 'Correct answers' reviews, 'Step passed!' celebrations, Lesson Overviews) until the next interactive exercise.",
+			"annotations": toolAnnotations(false, false, true),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
 					"compact": map[string]interface{}{
 						"type":        "boolean",
-						"description": "Strip verbose coordinate dump to save 80% tokens (default: true)",
+						"default":     true,
+						"description": "Omit verbose coordinate dump (elements) to return compact agentHint, prompt, and state (default: true)",
 					},
 				},
 			},
@@ -182,6 +219,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_autopilot",
 			"description": "BEST FIRST CHOICE inside a lesson. Autonomously handles lesson overview, reading cards, videos, summaries, self-evaluation, regular multiple choice, selection gaps, categorize columns, matching pairs, order_dialogue, order_sentence, table word-family blanks, essays, avatar dialogues, early >50% step-summary skipping, and optional pronunciation drills (skipped unless speak=true). Automatically stops with needsAgent=true on Progress Tests (progress_test_choice). Optional humanize ('fast'|'normal'|'slow') enables realistic reading/typing/click/video pacing (runs one ~3-minute chunk per call; re-call while needsAgent=false).",
+			"annotations": toolAnnotations(false, false, true),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -199,6 +237,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_dialogue",
 			"description": "Answer an AI-avatar dialogue (options A/B/C) end to end: waits for the avatar, speaks the chosen option via the Voice Engine, clicks Next, repeats for every turn, handles 'Finish skipped tasks'. Optional picks choose per-turn options (e.g. 'B,C,A' or 'opt-2,opt-1'); turns without a pick use a heuristic. Add 'once' to answer a single turn and read the next options first.",
+			"annotations": toolAnnotations(false, false, true),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -210,6 +249,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_click",
 			"description": "Click an interactive element on Efekta by virtual ID (e.g. 'opt-1', 'next-1', 'stage-4'), CSS selector, exact text, or 'x,y' coordinates.",
+			"annotations": toolAnnotations(false, false, true),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -228,6 +268,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_drag",
 			"description": "Drag a word/card/block (e.g. 'item-1') to a target slot or category column (e.g. 'slot-1'). Wait ~450ms between categorization drags so Efekta's UI commits the card.",
+			"annotations": toolAnnotations(false, false, true),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -250,6 +291,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_type",
 			"description": "Type text into a fill-in-the-blank input or contenteditable gap (e.g. 'input-1'). Wait ~350ms between filling multiple inputs so Efekta does not reset progress.",
+			"annotations": toolAnnotations(false, false, true),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -272,6 +314,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_press",
 			"description": "Press a special keyboard key on the Efekta page (Enter, Escape, Backspace, Tab, Space, ArrowRight, ArrowLeft).",
+			"annotations": toolAnnotations(false, false, true),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -290,6 +333,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_scroll",
 			"description": "Scroll the Efekta page up, down, or by a pixel offset.",
+			"annotations": toolAnnotations(false, false, true),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -312,6 +356,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_wait",
 			"description": "Wait for a condition ('video-end' to wait until AI video avatar finishes talking, 'next' to wait until Next button unlocks, 'unlocked' to clear cooldown locks, or duration like '350', '350ms', '2s').",
+			"annotations": toolAnnotations(true, false, false),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -330,6 +375,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_eval",
 			"description": "Query DOM elements on the Efekta page by CSS selector and return their tag, virtual ID, className, and text.",
+			"annotations": toolAnnotations(true, false, false),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -343,7 +389,8 @@ func getToolDefinitions() []map[string]interface{} {
 		},
 		{
 			"name":        "efekta_speak",
-			"description": "Speak English phrase(s) into the Efekta microphone using native reference audio loopback ('Play audio') or synthesized English TTS via Voice Engine v3 (one-shot armed so the user's real microphone stays untouched). Pass 'all' to complete an entire multi-phrase speaking drill.",
+			"description": "Speak English phrase(s) into the Efekta microphone using native reference audio loopback ('Play audio') or synthesized English TTS via built-in Voice Engine (one-shot armed so the user's real microphone stays untouched). Pass 'all' to complete an entire multi-phrase speaking drill.",
+			"annotations": toolAnnotations(false, false, true),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -361,6 +408,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_essay",
 			"description": "Auto-write or submit an 80+ word formal email or essay, submit it into textarea, and auto-advance through the self-evaluation screen.",
+			"annotations": toolAnnotations(false, true, true),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -375,6 +423,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_sequence",
 			"description": "Auto-order tokens in a tap-sequencing task (ef-sequencing-tap-option-task). Resets canvas if needed, clicks pool tokens in sequence, and checks.",
+			"annotations": toolAnnotations(false, false, true),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -389,6 +438,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_lesson",
 			"description": "Select, list, or start a lesson autonomously. Pass 'next' (or leave empty) to start the next incomplete lesson, 'list' to view all units & lessons with completion status, or pass a lesson identifier (e.g. 'U1L2', '1.2', 'Ordering a meal', 'close', 'resume').",
+			"annotations": toolAnnotations(false, false, true),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -403,6 +453,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_batch",
 			"description": "Execute a semicolon-separated sequence of Turbo commands in one roundtrip and return the new page state. Supports: 'lesson U2L1; auto' (cross-frame launch + autopilot), 'pick opt-1,opt-3', 'pair slot-1:item-3, slot-2:item-1', 'sort slot-1:item-1,item-2', 'gaps word1, word2', 'sequence auto', 'essay', 'dialogue', 'speak all', 'skip', 'next', plus click, drag, type, press, scroll, wait (supports ms/s and conditions), eval, and solve.",
+			"annotations": toolAnnotations(false, false, true),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -412,7 +463,8 @@ func getToolDefinitions() []map[string]interface{} {
 					},
 					"compact": map[string]interface{}{
 						"type":        "boolean",
-						"description": "Strip verbose coordinate dump (elements) to save 80% tokens, leaving agentHint, prompt, and state (default: true)",
+						"default":     true,
+						"description": "Omit verbose coordinate dump (elements) to return compact agentHint, prompt, and state (default: true)",
 					},
 				},
 				"required": []string{"commands"},
@@ -421,6 +473,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_solve",
 			"description": "Run built-in smart solver for Efekta exercises (blocked on Progress Tests to protect exam score): 'auto' (solves current exercise automatically), 'choice' (multiple choice), 'gaps' (selection gaps & blanks), 'sort' (category columns), 'pair' (matching pairs), 'order' (dialogue/item ordering), 'sentence' (word ordering), or 'speak' (pronunciation drills).",
+			"annotations": toolAnnotations(false, false, true),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -440,6 +493,7 @@ func getToolDefinitions() []map[string]interface{} {
 		{
 			"name":        "efekta_screenshot",
 			"description": "Capture a lossless PNG screenshot of the Efekta browser tab and save it to disk.",
+			"annotations": toolAnnotations(true, false, false),
 			"inputSchema": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"efekta-cli/pkg/protocol"
+	"efekta-cli/pkg/version"
 )
 
 func TestMCPServeStream(t *testing.T) {
@@ -214,5 +215,179 @@ func TestMCPAutopilotHumanizeArgument(t *testing.T) {
 	res3 := resp3["result"].(map[string]interface{})
 	if res3["isError"] != true {
 		t.Fatalf("expected isError=true for invalid humanize level 'turbo', got %s", lines[2])
+	}
+}
+
+func TestMCPInitializeProtocolNegotiation(t *testing.T) {
+	cases := []struct {
+		reqVersion  string
+		wantVersion string
+	}{
+		{"2025-11-25", "2025-11-25"},
+		{"2025-06-18", "2025-06-18"},
+		{"2025-03-26", "2025-03-26"},
+		{"2024-11-05", "2024-11-05"},
+		{"2099-01-01", "2025-11-25"},
+		{"", "2025-11-25"},
+	}
+	for _, tc := range cases {
+		params := `{}`
+		if tc.reqVersion != "" {
+			params = `{"protocolVersion":"` + tc.reqVersion + `"}`
+		}
+		line := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":` + params + `}` + "\n"
+		var out bytes.Buffer
+		if err := ServeStream(strings.NewReader(line), &out, nil); err != nil {
+			t.Fatalf("ServeStream failed for %q: %v", tc.reqVersion, err)
+		}
+		var resp map[string]interface{}
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal init response: %v", err)
+		}
+		res := resp["result"].(map[string]interface{})
+		if res["protocolVersion"] != tc.wantVersion {
+			t.Errorf("requested %q: got protocolVersion %#v, want %q", tc.reqVersion, res["protocolVersion"], tc.wantVersion)
+		}
+		info := res["serverInfo"].(map[string]interface{})
+		if info["version"] != version.Version {
+			t.Errorf("serverInfo.version = %#v, want %q", info["version"], version.Version)
+		}
+	}
+}
+
+func TestMCPToolsListContract(t *testing.T) {
+	var out bytes.Buffer
+	if err := ServeStream(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), &out, nil); err != nil {
+		t.Fatalf("ServeStream failed: %v", err)
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal tools/list response: %v", err)
+	}
+	tools := resp["result"].(map[string]interface{})["tools"].([]interface{})
+	if len(tools) != 18 {
+		t.Fatalf("expected 18 tools, got %d", len(tools))
+	}
+
+	readOnlyExpected := map[string]bool{
+		"efekta_status":     true,
+		"efekta_eval":       true,
+		"efekta_screenshot": true,
+		"efekta_wait":       true,
+	}
+	compactDefaultExpected := map[string]bool{
+		"efekta_status": true,
+		"efekta_next":   true,
+		"efekta_batch":  true,
+	}
+
+	for _, raw := range tools {
+		tool := raw.(map[string]interface{})
+		name, _ := tool["name"].(string)
+		desc, _ := tool["description"].(string)
+		if name == "" || desc == "" {
+			t.Fatalf("tool missing name or description: %+v", tool)
+		}
+		if strings.Contains(desc, "80%") || strings.Contains(desc, "3.0.0") {
+			t.Errorf("tool %s description contains forbidden string: %q", name, desc)
+		}
+		schema, ok := tool["inputSchema"].(map[string]interface{})
+		if !ok || len(schema) == 0 {
+			t.Fatalf("tool %s missing inputSchema", name)
+		}
+		ann, ok := tool["annotations"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("tool %s missing annotations", name)
+		}
+		ro, ok := ann["readOnlyHint"].(bool)
+		if !ok {
+			t.Fatalf("tool %s missing boolean readOnlyHint", name)
+		}
+		if ro != readOnlyExpected[name] {
+			t.Errorf("tool %s readOnlyHint=%v, want %v", name, ro, readOnlyExpected[name])
+		}
+		if _, ok := ann["destructiveHint"].(bool); !ok {
+			t.Errorf("tool %s missing boolean destructiveHint", name)
+		}
+		if _, ok := ann["openWorldHint"].(bool); !ok {
+			t.Errorf("tool %s missing boolean openWorldHint", name)
+		}
+		if compactDefaultExpected[name] {
+			props := schema["properties"].(map[string]interface{})
+			compactProp := props["compact"].(map[string]interface{})
+			if compactProp["default"] != true {
+				t.Errorf("tool %s compact.default=%#v, want true", name, compactProp["default"])
+			}
+			cdesc, _ := compactProp["description"].(string)
+			if strings.Contains(cdesc, "80%") || strings.Contains(cdesc, "3.0.0") {
+				t.Errorf("tool %s compact description contains forbidden string: %q", name, cdesc)
+			}
+		}
+	}
+	if strings.Contains(out.String(), "80%") || strings.Contains(out.String(), "3.0.0") {
+		t.Errorf("tools/list output contains forbidden substring '80%%' or '3.0.0'")
+	}
+}
+
+func TestMCPForwardsStoppedAtAndNeedsAgent(t *testing.T) {
+	needsFalse := false
+	needsTrue := true
+	callIdx := 0
+	mockExec := func(cmd protocol.Command) (*protocol.Response, error) {
+		callIdx++
+		if callIdx == 1 {
+			return &protocol.Response{
+				Success:    true,
+				StoppedAt:  "progress_test_choice",
+				NeedsAgent: &needsTrue,
+				Steps:      []string{"step-1"},
+			}, nil
+		}
+		return &protocol.Response{
+			Success:    true,
+			StoppedAt:  "chunk_budget",
+			NeedsAgent: &needsFalse,
+			Steps:      []string{"step-2"},
+		}, nil
+	}
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"efekta_autopilot","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"efekta_batch","arguments":{"commands":"auto"}}}`,
+	}, "\n") + "\n"
+	var out bytes.Buffer
+	if err := ServeStream(strings.NewReader(input), &out, mockExec); err != nil {
+		t.Fatalf("ServeStream failed: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines, got %d", len(lines))
+	}
+
+	for i, want := range []struct {
+		stoppedAt  string
+		needsAgent bool
+	}{
+		{"progress_test_choice", true},
+		{"chunk_budget", false},
+	} {
+		var rpc map[string]interface{}
+		if err := json.Unmarshal([]byte(lines[i]), &rpc); err != nil {
+			t.Fatalf("unmarshal line %d: %v", i, err)
+		}
+		res := rpc["result"].(map[string]interface{})
+		if res["isError"] != false {
+			t.Fatalf("line %d unexpected isError: %s", i, lines[i])
+		}
+		text := res["content"].([]interface{})[0].(map[string]interface{})["text"].(string)
+		var payload map[string]interface{}
+		if err := json.Unmarshal([]byte(text), &payload); err != nil {
+			t.Fatalf("unmarshal tool text %d: %v", i, err)
+		}
+		if payload["stoppedAt"] != want.stoppedAt {
+			t.Errorf("line %d stoppedAt=%#v, want %q", i, payload["stoppedAt"], want.stoppedAt)
+		}
+		if payload["needsAgent"] != want.needsAgent {
+			t.Errorf("line %d needsAgent=%#v, want %v", i, payload["needsAgent"], want.needsAgent)
+		}
 	}
 }
