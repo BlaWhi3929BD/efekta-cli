@@ -45,20 +45,20 @@ type AgentHint struct {
 
 // PageState contains the complete semantic state of the Efekta page
 type PageState struct {
-	URL           string      `json:"url"`
-	Title         string      `json:"title"`
+	URL            string      `json:"url"`
+	Title          string      `json:"title"`
 	ExerciseType   string      `json:"exerciseType"` // matching_pairs, categorize_columns, selection_gaps, fill_in_the_blanks, writing_essay, order_sentence, order_dialogue, multiple_choice, progress_test_choice, speaking_practice, speaking_avatar, video_stage, passive_screen, lesson_overview, lesson_completed, course_overview, human_verification_required
 	IsProgressTest bool        `json:"isProgressTest,omitempty"`
 	Prompt         string      `json:"prompt,omitempty"`
-	ContextText   []string    `json:"contextText,omitempty"`
-	Feedback      string      `json:"feedback,omitempty"`
-	AgentHint     *AgentHint  `json:"agentHint,omitempty"`
-	AutoReadNotes []string    `json:"autoReadNotes,omitempty"`
-	Video         VideoStatus `json:"video"`
-	CanProceed    bool        `json:"canProceed"`
-	NextButtonID  string      `json:"nextButtonId,omitempty"`
-	ElementsCount int         `json:"elementsCount"`
-	Elements      []Element   `json:"elements,omitempty"`
+	ContextText    []string    `json:"contextText,omitempty"`
+	Feedback       string      `json:"feedback,omitempty"`
+	AgentHint      *AgentHint  `json:"agentHint,omitempty"`
+	AutoReadNotes  []string    `json:"autoReadNotes,omitempty"`
+	Video          VideoStatus `json:"video"`
+	CanProceed     bool        `json:"canProceed"`
+	NextButtonID   string      `json:"nextButtonId,omitempty"`
+	ElementsCount  int         `json:"elementsCount"`
+	Elements       []Element   `json:"elements,omitempty"`
 }
 
 // BatchSubCommand represents an individual step in a batch command
