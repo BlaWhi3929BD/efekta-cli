@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-labelledby="title desc">
+  <title id="title">Efekta CLI Local Architecture (Light)</title>
+  <desc id="desc">Four-stage local bridge flow from AI Agent or CLI through the Go daemon and MV3 extension to Efekta lesson tabs and frames.</desc>
+  <defs>
+    <marker id="arrow-neutral" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1.5 2 L 8.5 5 L 1.5 8 z" fill="#71717a"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1.5 2 L 8.5 5 L 1.5 8 z" fill="#2563eb"/>
+    </marker>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1199" height="319" rx="12" fill="#ffffff" stroke="#e4e4e7" stroke-width="1"/>
+
+  <text x="40" y="34" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#09090b">Local bridge (127.0.0.1:8765)</text>
+  <text x="1160" y="34" text-anchor="end" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#52525b">Cross-browser MV3 + static Go binary</text>
+  <line x1="40" y1="48" x2="1160" y2="48" stroke="#e4e4e7" stroke-width="1"/>
+
+  <!-- Card 1: AI Agent or CLI -->
+  <g transform="translate(40, 66)">
+    <rect x="0" y="0" width="244" height="204" rx="10" fill="#fafafa" stroke="#e4e4e7" stroke-width="1.2"/>
+    <text x="18" y="26" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="#52525b">1. Client</text>
+    <text x="18" y="49" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#09090b">AI Agent or CLI</text>
+    <text x="18" y="68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#52525b">efekta CLI, MCP stdio</text>
+    <line x1="18" y1="82" x2="226" y2="82" stroke="#e4e4e7" stroke-width="1"/>
+    <text x="18" y="106" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">Claude, Cursor, Windsurf</text>
+    <text x="18" y="130" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">18 efekta_* MCP tools</text>
+    <text x="18" y="154" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">auto, batch, lesson, skip</text>
+    <text x="18" y="178" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">Compact JSON (--json -c)</text>
+  </g>
+
+  <line x1="292" y1="168" x2="324" y2="168" stroke="#71717a" stroke-width="1.5" marker-start="url(#arrow-neutral)" marker-end="url(#arrow-neutral)"/>
+  <text x="308" y="154" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#09090b">HTTP</text>
+  <text x="308" y="186" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#52525b">JSON</text>
+
+  <!-- Card 2: Go Daemon -->
+  <g transform="translate(332, 66)">
+    <rect x="0" y="0" width="244" height="204" rx="10" fill="#fafafa" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="18" y="26" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="#2563eb">2. Local bridge</text>
+    <text x="18" y="49" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#09090b">Go Daemon</text>
+    <text x="18" y="68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#52525b">127.0.0.1:8765</text>
+    <line x1="18" y1="82" x2="226" y2="82" stroke="#e4e4e7" stroke-width="1"/>
+    <text x="18" y="106" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">Auto-starts on demand</text>
+    <text x="18" y="130" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">Host / Origin / CSRF checks</text>
+    <text x="18" y="154" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">SSRF-hardened audio proxy</text>
+    <text x="18" y="178" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">Bounded TTS &amp; cache limits</text>
+  </g>
+
+  <line x1="584" y1="168" x2="616" y2="168" stroke="#2563eb" stroke-width="1.5" marker-start="url(#arrow-accent)" marker-end="url(#arrow-accent)"/>
+  <text x="600" y="154" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#2563eb">WS</text>
+  <text x="600" y="186" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#52525b">Origin</text>
+
+  <!-- Card 3: MV3 Extension -->
+  <g transform="translate(624, 66)">
+    <rect x="0" y="0" width="244" height="204" rx="10" fill="#fafafa" stroke="#2563eb" stroke-width="1.5"/>
+    <text x="18" y="26" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="#2563eb">3. Browser layer</text>
+    <text x="18" y="49" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#09090b">MV3 Extension</text>
+    <text x="18" y="68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#52525b">Chrome, Edge, Firefox 140+</text>
+    <line x1="18" y1="82" x2="226" y2="82" stroke="#e4e4e7" stroke-width="1"/>
+    <text x="18" y="106" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">background.js frame router</text>
+    <text x="18" y="130" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">9 modular content/ scripts</text>
+    <text x="18" y="154" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">injected.js Voice Engine v3</text>
+    <text x="18" y="178" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">One-shot Web Audio inject</text>
+  </g>
+
+  <line x1="876" y1="168" x2="908" y2="168" stroke="#71717a" stroke-width="1.5" marker-start="url(#arrow-neutral)" marker-end="url(#arrow-neutral)"/>
+  <text x="892" y="154" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#09090b">DOM</text>
+  <text x="892" y="186" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#52525b">MV3</text>
+
+  <!-- Card 4: Efekta Lesson Tabs -->
+  <g transform="translate(916, 66)">
+    <rect x="0" y="0" width="244" height="204" rx="10" fill="#fafafa" stroke="#e4e4e7" stroke-width="1.2"/>
+    <text x="18" y="26" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="#52525b">4. Target</text>
+    <text x="18" y="49" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#09090b">Efekta Lesson Tabs</text>
+    <text x="18" y="68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#52525b">learn / study.better.efekta</text>
+    <line x1="18" y1="82" x2="226" y2="82" stroke="#e4e4e7" stroke-width="1"/>
+    <text x="18" y="106" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">&gt; 50% Step Activity Planner</text>
+    <text x="18" y="130" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#b45309">Progress Test guard</text>
+    <text x="18" y="154" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">catalyst-enter excluded</text>
+    <text x="18" y="178" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#18181b">CAPTCHA human pause</text>
+  </g>
+
+  <text x="600" y="298" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="12" fill="#52525b">Progress Test questions block auto, solve *, skip, and sequence auto; auth and anti-bot frames remain isolated.</text>
+</svg>
