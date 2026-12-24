@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,14 +26,35 @@ import (
 	"time"
 
 	"efekta-cli/pkg/protocol"
+	"efekta-cli/pkg/version"
 	"github.com/gorilla/websocket"
 )
 
 const (
+	DefaultPort  = 8765
 	WsPort       = "8765"
 	ClientHeader = "X-Efekta-Client"
 	ClientValue  = "efekta-cli"
+	TokenHeader  = "X-Efekta-Token"
 )
+
+func normalizePort(port string) string {
+	p := strings.TrimSpace(port)
+	if p == "" {
+		return WsPort
+	}
+	n, err := strconv.Atoi(p)
+	if err != nil || n < 1024 || n > 65535 {
+		return WsPort
+	}
+	return strconv.Itoa(n)
+}
+
+// GetPort returns the configured daemon port from EFEKTA_PORT (1024..65535),
+// falling back to DefaultPort ("8765") when unset or invalid.
+func GetPort() string {
+	return normalizePort(os.Getenv("EFEKTA_PORT"))
+}
 
 // IsAllowedHost protects against DNS rebinding attacks by allowing only loopback Host headers.
 func IsAllowedHost(host string) bool {
@@ -112,18 +137,77 @@ type pendingRequest struct {
 	session *ClientSession
 }
 
+// ServerOptions configures a daemon Server instance.
+type ServerOptions struct {
+	Port         string
+	TokenPath    string
+	PIDPath      string
+	SessionToken string
+}
+
 type Server struct {
-	mu          sync.Mutex
-	clients     map[*ClientSession]bool
-	pendingReqs map[string]pendingRequest
-	reqCounter  uint64
+	mu           sync.Mutex
+	clients      map[*ClientSession]bool
+	pendingReqs  map[string]pendingRequest
+	reqCounter   uint64
+	port         string
+	tokenPath    string
+	pidPath      string
+	sessionToken string
+}
+
+func NewServerWithOptions(opts ServerOptions) *Server {
+	port := GetPort()
+	if strings.TrimSpace(opts.Port) != "" {
+		port = normalizePort(opts.Port)
+	}
+	tokenPath := strings.TrimSpace(opts.TokenPath)
+	if tokenPath == "" {
+		tokenPath = GetSessionTokenPathForPort(port)
+	}
+	pidPath := strings.TrimSpace(opts.PIDPath)
+	if pidPath == "" {
+		pidPath = GetPIDFilePathForPort(port)
+	}
+	token := strings.TrimSpace(opts.SessionToken)
+	if token == "" {
+		generated, err := GenerateSessionToken()
+		if err != nil {
+			panic(fmt.Sprintf("daemon: failed to generate session token: %v", err))
+		}
+		token = generated
+	}
+	return &Server{
+		clients:      make(map[*ClientSession]bool),
+		pendingReqs:  make(map[string]pendingRequest),
+		port:         port,
+		tokenPath:    tokenPath,
+		pidPath:      pidPath,
+		sessionToken: token,
+	}
 }
 
 func NewServer() *Server {
-	return &Server{
-		clients:     make(map[*ClientSession]bool),
-		pendingReqs: make(map[string]pendingRequest),
+	return NewServerWithOptions(ServerOptions{})
+}
+
+func (s *Server) Port() string {
+	return s.port
+}
+
+func (s *Server) SessionToken() string {
+	return s.sessionToken
+}
+
+func (s *Server) hasValidSessionToken(r *http.Request) bool {
+	if s.sessionToken == "" {
+		return true
 	}
+	provided := strings.TrimSpace(r.Header.Get(TokenHeader))
+	if provided == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(s.sessionToken)) == 1
 }
 
 func (s *Server) nextID() string {
@@ -161,6 +245,10 @@ func (s *Server) selectActiveClient() *ClientSession {
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if !IsAllowedHost(r.Host) {
 		http.Error(w, "Forbidden host", http.StatusForbidden)
+		return
+	}
+	if strings.TrimSpace(r.Header.Get("Origin")) == "" && !s.hasValidSessionToken(r) {
+		http.Error(w, "Unauthorized: missing or invalid session token", http.StatusUnauthorized)
 		return
 	}
 	conn, err := upgrader.Upgrade(w, r, nil)
@@ -370,6 +458,10 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Forbidden: invalid origin or missing client header", http.StatusForbidden)
 		return
 	}
+	if !s.hasValidSessionToken(r) {
+		http.Error(w, "Unauthorized: missing or invalid session token", http.StatusUnauthorized)
+		return
+	}
 
 	var cmd protocol.Command
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&cmd); err != nil {
@@ -433,6 +525,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":           "running",
+		"version":          version.Version,
+		"port":             s.port,
 		"browserConnected": clientCount > 0,
 		"connectedClients": clientCount,
 		"hasEfektaTab":     hasEfektaTab,
@@ -441,26 +535,163 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func GetPIDFilePath() string {
+func GetPIDFilePathForPort(port string) string {
+	p := normalizePort(port)
+	homeName := ".efekta-daemon.pid"
+	tmpName := "efekta-daemon.pid"
+	if p != WsPort {
+		homeName = fmt.Sprintf(".efekta-daemon-%s.pid", p)
+		tmpName = fmt.Sprintf("efekta-daemon-%s.pid", p)
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return filepath.Join(os.TempDir(), "efekta-daemon.pid")
+		return filepath.Join(os.TempDir(), tmpName)
 	}
-	return filepath.Join(home, ".efekta-daemon.pid")
+	return filepath.Join(home, homeName)
+}
+
+func GetPIDFilePath() string {
+	return GetPIDFilePathForPort(GetPort())
+}
+
+// GetLogFilePathForPort returns a user-private path for daemon startup logs to avoid shared /tmp symlink races.
+func GetLogFilePathForPort(port string) string {
+	p := normalizePort(port)
+	cacheName := "daemon.log"
+	homeName := ".efekta-daemon.log"
+	tmpName := "efekta-daemon.log"
+	if p != WsPort {
+		cacheName = fmt.Sprintf("daemon-%s.log", p)
+		homeName = fmt.Sprintf(".efekta-daemon-%s.log", p)
+		tmpName = fmt.Sprintf("efekta-daemon-%s.log", p)
+	}
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		dir := filepath.Join(cacheDir, "efekta")
+		if err := os.MkdirAll(dir, 0700); err == nil {
+			return filepath.Join(dir, cacheName)
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, homeName)
+	}
+	return filepath.Join(os.TempDir(), tmpName)
 }
 
 // GetLogFilePath returns a user-private path for daemon startup logs to avoid shared /tmp symlink races.
 func GetLogFilePath() string {
+	return GetLogFilePathForPort(GetPort())
+}
+
+// GetSessionTokenPathForPort returns the session token file path for the given port,
+// honoring EFEKTA_TOKEN_PATH when set.
+func GetSessionTokenPathForPort(port string) string {
+	if override := strings.TrimSpace(os.Getenv("EFEKTA_TOKEN_PATH")); override != "" {
+		return override
+	}
+	p := normalizePort(port)
+	cacheName := "session.token"
+	homeName := ".efekta-session.token"
+	tmpName := "efekta-session.token"
+	if p != WsPort {
+		cacheName = fmt.Sprintf("session-%s.token", p)
+		homeName = fmt.Sprintf(".efekta-session-%s.token", p)
+		tmpName = fmt.Sprintf("efekta-session-%s.token", p)
+	}
 	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
 		dir := filepath.Join(cacheDir, "efekta")
 		if err := os.MkdirAll(dir, 0700); err == nil {
-			return filepath.Join(dir, "daemon.log")
+			return filepath.Join(dir, cacheName)
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".efekta-daemon.log")
+		return filepath.Join(home, homeName)
 	}
-	return filepath.Join(os.TempDir(), "efekta-daemon.log")
+	return filepath.Join(os.TempDir(), tmpName)
+}
+
+func GetSessionTokenPath() string {
+	return GetSessionTokenPathForPort(GetPort())
+}
+
+// GenerateSessionToken returns a 32-byte cryptographically random hex token.
+func GenerateSessionToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+// WriteSessionToken atomically writes token to tokenPath with 0600 permissions (on Unix)
+// inside a 0700 parent directory.
+func WriteSessionToken(tokenPath, token string) error {
+	tokenPath = strings.TrimSpace(tokenPath)
+	token = strings.TrimSpace(token)
+	if tokenPath == "" {
+		return fmt.Errorf("empty session token path")
+	}
+	if token == "" {
+		return fmt.Errorf("empty session token")
+	}
+	dir := filepath.Dir(tokenPath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".session-token-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	success := false
+	defer func() {
+		if !success {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if runtime.GOOS != "windows" {
+		if err := tmp.Chmod(0600); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+	}
+	if _, err := tmp.Write([]byte(token)); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, tokenPath); err != nil {
+		return err
+	}
+	success = true
+	return nil
+}
+
+// ReadSessionToken reads and trims the session token stored at tokenPath.
+func ReadSessionToken(tokenPath string) (string, error) {
+	data, err := os.ReadFile(strings.TrimSpace(tokenPath))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+// RemoveOwnSessionToken removes tokenPath only when its trimmed content matches expectedToken.
+func RemoveOwnSessionToken(tokenPath, expectedToken string) {
+	expectedToken = strings.TrimSpace(expectedToken)
+	if expectedToken == "" {
+		return
+	}
+	data, err := os.ReadFile(strings.TrimSpace(tokenPath))
+	if err != nil {
+		return
+	}
+	actual := strings.TrimSpace(string(data))
+	if subtle.ConstantTimeCompare([]byte(actual), []byte(expectedToken)) != 1 {
+		return
+	}
+	_ = os.Remove(tokenPath)
 }
 
 func writePIDAt(pidPath string, pid int) error {
@@ -528,18 +759,24 @@ func (s *Server) closeAllClients() {
 
 // Run starts the daemon server listening for WS and HTTP
 func (s *Server) Run() error {
-	ln, err := net.Listen("tcp", "127.0.0.1:"+WsPort)
+	ln, err := net.Listen("tcp", "127.0.0.1:"+s.port)
 	if err != nil {
 		return err
 	}
 
-	if err := WritePID(); err != nil {
-		log.Printf("[daemon] Warning: failed to write PID file %s: %v", GetPIDFilePath(), err)
+	if err := WriteSessionToken(s.tokenPath, s.sessionToken); err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("failed to write session token %s: %w", s.tokenPath, err)
 	}
-	defer RemovePID()
+	defer RemoveOwnSessionToken(s.tokenPath, s.sessionToken)
+
+	if err := writePIDAt(s.pidPath, os.Getpid()); err != nil {
+		log.Printf("[daemon] Warning: failed to write PID file %s: %v", s.pidPath, err)
+	}
+	defer removeOwnPIDAt(s.pidPath, os.Getpid())
 
 	server := &http.Server{
-		Addr:              "127.0.0.1:" + WsPort,
+		Addr:              "127.0.0.1:" + s.port,
 		Handler:           s.NewMux(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -556,7 +793,7 @@ func (s *Server) Run() error {
 		_ = server.Shutdown(ctx)
 	}()
 
-	log.Printf("[daemon] Efekta Bridge Daemon v3.0 started on http://127.0.0.1:%s", WsPort)
+	log.Printf("[daemon] Efekta Bridge Daemon %s started on http://127.0.0.1:%s", version.Version, s.port)
 	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

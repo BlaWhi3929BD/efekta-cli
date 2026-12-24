@@ -9,12 +9,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"efekta-cli/pkg/protocol"
+	"efekta-cli/pkg/version"
 	"github.com/gorilla/websocket"
 )
 
@@ -154,6 +156,7 @@ func TestConcurrentWebSocketCommandsAndMultiBrowserRouting(t *testing.T) {
 			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/exec", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set(ClientHeader, ClientValue)
+			req.Header.Set(TokenHeader, srv.SessionToken())
 
 			resp, err := testHTTPClient.Do(req)
 			if err != nil {
@@ -369,6 +372,16 @@ func TestHandleHealthMethodAndOriginProtection(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d", rec.Code)
 	}
+	var health map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
+		t.Fatalf("unmarshal health failed: %v", err)
+	}
+	if health["version"] != version.Version {
+		t.Fatalf("expected health version %q, got %#v", version.Version, health["version"])
+	}
+	if health["port"] != srv.Port() {
+		t.Fatalf("expected health port %q, got %#v", srv.Port(), health["port"])
+	}
 
 	// POST rejected
 	recPost := httptest.NewRecorder()
@@ -557,6 +570,7 @@ func TestHandleAPIOverwritesClientSuppliedID(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/exec", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(ClientHeader, ClientValue)
+	req.Header.Set(TokenHeader, srv.SessionToken())
 	resp, err := (&http.Client{Transport: &http.Transport{}}).Do(req)
 	if err != nil {
 		t.Fatalf("HTTP exec failed: %v", err)
@@ -736,5 +750,242 @@ func TestCommandTimeoutHumanizedAutopilot(t *testing.T) {
 	}
 	if got := CommandTimeout(batchCmd); got != 360*time.Second {
 		t.Fatalf("expected 360s for humanized batch autopilot, got %v", got)
+	}
+}
+
+func TestAPIExecSessionTokenAuth(t *testing.T) {
+	srv := NewServer()
+	ts := httptest.NewServer(srv.NewMux())
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	dialer := websocket.Dialer{NetDialContext: (&http.Transport{}).DialContext}
+	header := http.Header{}
+	header.Set("Origin", "chrome-extension://tokentest")
+	conn, _, err := dialer.Dial(wsURL, header)
+	if err != nil {
+		t.Fatalf("extension ws dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	_ = conn.WriteJSON(protocol.Response{
+		Type:         "hello",
+		HasEfektaTab: true,
+		TabURL:       "https://learn.better.efekta.com/",
+	})
+	go func() {
+		for {
+			var cmd protocol.Command
+			if err := conn.ReadJSON(&cmd); err != nil {
+				return
+			}
+			_ = conn.WriteJSON(protocol.Response{ID: cmd.ID, Success: true, Message: "ok"})
+		}
+	}()
+	time.Sleep(30 * time.Millisecond)
+
+	client := &http.Client{Transport: &http.Transport{}}
+	doExec := func(token string) *http.Response {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/exec", strings.NewReader(`{"action":"status"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(ClientHeader, ClientValue)
+		if token != "" {
+			req.Header.Set(TokenHeader, token)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("HTTP exec failed: %v", err)
+		}
+		return resp
+	}
+
+	respMissing := doExec("")
+	bodyMissing := make([]byte, 256)
+	n, _ := respMissing.Body.Read(bodyMissing)
+	respMissing.Body.Close()
+	if respMissing.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for missing token, got %d (%s)", respMissing.StatusCode, string(bodyMissing[:n]))
+	}
+	if !strings.Contains(string(bodyMissing[:n]), "Unauthorized: missing or invalid session token") {
+		t.Fatalf("unexpected 401 message: %s", string(bodyMissing[:n]))
+	}
+
+	respWrong := doExec("wrong-token")
+	respWrong.Body.Close()
+	if respWrong.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong token, got %d", respWrong.StatusCode)
+	}
+
+	respValid := doExec(srv.SessionToken())
+	defer respValid.Body.Close()
+	if respValid.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for valid token, got %d", respValid.StatusCode)
+	}
+	var pResp protocol.Response
+	if err := json.NewDecoder(respValid.Body).Decode(&pResp); err != nil || !pResp.Success {
+		t.Fatalf("expected success response for valid token, got err=%v resp=%+v", err, pResp)
+	}
+}
+
+func TestWSSessionTokenAuth(t *testing.T) {
+	srv := NewServer()
+	ts := httptest.NewServer(srv.NewMux())
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	dialer := websocket.Dialer{NetDialContext: (&http.Transport{}).DialContext}
+
+	// Empty Origin with no token -> 401
+	_, respNoTok, err := dialer.Dial(wsURL, http.Header{})
+	if err == nil {
+		t.Fatal("expected empty-origin WS dial without token to fail")
+	}
+	if respNoTok == nil || respNoTok.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for empty-origin WS without token, got %v", respNoTok)
+	}
+
+	// Empty Origin with wrong token -> 401
+	badHeader := http.Header{}
+	badHeader.Set(TokenHeader, "bad-token")
+	_, respBadTok, err := dialer.Dial(wsURL, badHeader)
+	if err == nil {
+		t.Fatal("expected empty-origin WS dial with wrong token to fail")
+	}
+	if respBadTok == nil || respBadTok.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for empty-origin WS with wrong token, got %v", respBadTok)
+	}
+
+	// Empty Origin with valid token -> upgrade succeeds
+	goodHeader := http.Header{}
+	goodHeader.Set(TokenHeader, srv.SessionToken())
+	connGood, _, err := dialer.Dial(wsURL, goodHeader)
+	if err != nil {
+		t.Fatalf("expected empty-origin WS dial with valid token to succeed, got %v", err)
+	}
+	_ = connGood.Close()
+
+	// Verified browser extension Origin without token -> upgrade succeeds
+	extHeader := http.Header{}
+	extHeader.Set("Origin", "chrome-extension://abcdefghijklmnop")
+	connExt, _, err := dialer.Dial(wsURL, extHeader)
+	if err != nil {
+		t.Fatalf("expected chrome-extension WS dial without token to succeed, got %v", err)
+	}
+	_ = connExt.Close()
+}
+
+func TestPortConfigAndPortScopedPaths(t *testing.T) {
+	t.Setenv("EFEKTA_TOKEN_PATH", "")
+	for _, tc := range []struct {
+		env  string
+		want string
+	}{
+		{"", "8765"},
+		{"1023", "8765"},
+		{"65536", "8765"},
+		{"abc", "8765"},
+		{" 8775 ", "8775"},
+		{"1024", "1024"},
+		{"65535", "65535"},
+	} {
+		t.Setenv("EFEKTA_PORT", tc.env)
+		if got := GetPort(); got != tc.want {
+			t.Errorf("EFEKTA_PORT=%q: expected %q, got %q", tc.env, tc.want, got)
+		}
+	}
+
+	// Default port preserves backwards-compatible filenames
+	if got := filepath.Base(GetPIDFilePathForPort("8765")); got != ".efekta-daemon.pid" && got != "efekta-daemon.pid" {
+		t.Errorf("unexpected default PID filename: %q", got)
+	}
+	if got := filepath.Base(GetLogFilePathForPort("8765")); got != "daemon.log" && got != ".efekta-daemon.log" && got != "efekta-daemon.log" {
+		t.Errorf("unexpected default log filename: %q", got)
+	}
+	if got := filepath.Base(GetSessionTokenPathForPort("8765")); got != "session.token" && got != ".efekta-session.token" && got != "efekta-session.token" {
+		t.Errorf("unexpected default token filename: %q", got)
+	}
+
+	// Custom port produces port-scoped filenames
+	if got := filepath.Base(GetPIDFilePathForPort("8775")); !strings.Contains(got, "8775") {
+		t.Errorf("expected custom port in PID filename, got %q", got)
+	}
+	if got := filepath.Base(GetLogFilePathForPort("8775")); !strings.Contains(got, "8775") {
+		t.Errorf("expected custom port in log filename, got %q", got)
+	}
+	if got := filepath.Base(GetSessionTokenPathForPort("8775")); !strings.Contains(got, "8775") {
+		t.Errorf("expected custom port in token filename, got %q", got)
+	}
+
+	// EFEKTA_TOKEN_PATH override takes precedence
+	customToken := filepath.Join(t.TempDir(), "custom.token")
+	t.Setenv("EFEKTA_TOKEN_PATH", customToken)
+	if got := GetSessionTokenPathForPort("8775"); got != customToken {
+		t.Errorf("expected EFEKTA_TOKEN_PATH override %q, got %q", customToken, got)
+	}
+
+	// GetPort() integrates with ServerOptions defaults
+	t.Setenv("EFEKTA_PORT", "8775")
+	srv := NewServer()
+	if srv.Port() != "8775" {
+		t.Errorf("expected server port 8775, got %q", srv.Port())
+	}
+	if srv.tokenPath != customToken {
+		t.Errorf("expected server tokenPath %q, got %q", customToken, srv.tokenPath)
+	}
+	if len(srv.SessionToken()) != 64 {
+		t.Errorf("expected 64-char hex session token, got len=%d", len(srv.SessionToken()))
+	}
+}
+
+func TestSessionTokenLifecycle(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "nested")
+	tokenPath := filepath.Join(dir, "session.token")
+
+	tok1, err := GenerateSessionToken()
+	if err != nil || len(tok1) != 64 {
+		t.Fatalf("GenerateSessionToken failed: tok=%q err=%v", tok1, err)
+	}
+	tok2, err := GenerateSessionToken()
+	if err != nil || tok2 == tok1 {
+		t.Fatalf("expected distinct random tokens, got tok1=%q tok2=%q err=%v", tok1, tok2, err)
+	}
+
+	if err := WriteSessionToken(tokenPath, tok1); err != nil {
+		t.Fatalf("WriteSessionToken failed: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(tokenPath)
+		if err != nil {
+			t.Fatalf("stat tokenPath: %v", err)
+		}
+		if info.Mode().Perm() != 0600 {
+			t.Fatalf("expected token file mode 0600, got %o", info.Mode().Perm())
+		}
+	}
+
+	got, err := ReadSessionToken(tokenPath)
+	if err != nil || got != tok1 {
+		t.Fatalf("ReadSessionToken got (%q, %v), want %q", got, err, tok1)
+	}
+
+	// Overwrite atomically
+	if err := WriteSessionToken(tokenPath, tok2); err != nil {
+		t.Fatalf("overwrite WriteSessionToken failed: %v", err)
+	}
+
+	// Mismatched RemoveOwnSessionToken must NOT remove file
+	RemoveOwnSessionToken(tokenPath, tok1)
+	if _, err := os.Stat(tokenPath); err != nil {
+		t.Fatalf("expected token file to remain on mismatch: %v", err)
+	}
+	RemoveOwnSessionToken(tokenPath, "")
+	if _, err := os.Stat(tokenPath); err != nil {
+		t.Fatalf("expected token file to remain on empty expectedToken: %v", err)
+	}
+
+	// Matching RemoveOwnSessionToken removes file cleanly
+	RemoveOwnSessionToken(tokenPath, tok2)
+	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
+		t.Fatalf("expected token file to be removed, got err=%v", err)
 	}
 }
